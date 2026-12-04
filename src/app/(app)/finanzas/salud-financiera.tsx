@@ -148,7 +148,7 @@ export function SaludFinanciera({ datos, orgId, hoy }: { datos: DatosFinanzas; o
                 </div>
                 {ocultas.length ? (
                   <button type="button" onClick={() => setVerOcultas((v) => !v)} className="text-[12px] font-semibold text-blue-600 hover:underline">
-                    {verOcultas ? "Esconder ocultas" : `Ver ocultas (${ocultas.length})`}
+                    {verOcultas ? "Esconder las otras cuentas" : `Otras cuentas de QuickBooks (${ocultas.length})`}
                   </button>
                 ) : null}
               </div>
@@ -186,7 +186,7 @@ export function SaludFinanciera({ datos, orgId, hoy }: { datos: DatosFinanzas; o
                   <h2 id="titulo-meses" className="text-sm font-semibold text-slate-900">
                     Mes a mes
                   </h2>
-                  <p className="text-[11px] text-slate-500">Bancos y caja en libros, sin cuentas puente ni inversiones.</p>
+                  <p className="text-[11px] text-slate-500">Las cuentas a la vista, según los libros de QuickBooks.</p>
                 </div>
                 <div className="inline-flex rounded-lg bg-slate-100 p-0.5" role="group" aria-label="Meses a mostrar">
                   {([6, 12] as const).map((n) => (
@@ -231,7 +231,7 @@ export function SaludFinanciera({ datos, orgId, hoy }: { datos: DatosFinanzas; o
 
             <Vencimientos foto={foto} hoy={hoy} />
 
-            <Movimientos movimientos={foto.recientes} cuentas={foto.cuentas} />
+            <Movimientos movimientos={foto.recientes.filter((m) => operativas.has(m.cuenta))} cuentas={foto.cuentas} />
 
             <Notas foto={foto} />
           </>
@@ -344,7 +344,8 @@ function TileDisponible({ liq }: { liq: ReturnType<typeof liquidez> }) {
         {balCompact(liq.disponible)}
       </p>
       <p className="mb-3 mt-2 text-[12px] text-slate-500">
-        Lo que se puede usar hoy{liq.linea > 0 ? `, con ${balCompact(libre)} de sobregiro libre` : ""}. Sin inversiones ({balCompact(liq.reservas)}).
+        Lo que se puede usar hoy{liq.linea > 0 ? `, con ${balCompact(libre)} de sobregiro libre` : ""}.
+        {liq.reservas > 0 ? ` Sin inversiones (${balCompact(liq.reservas)}).` : ""}
       </p>
       <Fuente liq={liq} />
     </Tile>
@@ -361,7 +362,7 @@ function TileEfectivo({ liq, meses, operativas }: { liq: ReturnType<typeof liqui
       <p className={cn("mt-2 text-[30px] font-bold leading-none tracking-[-0.03em] tabular-nums", liq.efectivo < 0 ? "text-rose-600" : "text-slate-900")}>
         {balCompact(liq.efectivo)}
       </p>
-      <p className="mt-2 text-[12px] text-slate-500">Suma de saldos de bancos y caja. Un sobregiro resta.</p>
+      <p className="mt-2 text-[12px] text-slate-500">Suma de los saldos de las cuentas a la vista. Un sobregiro resta.</p>
       {cambio !== null && ultimo ? (
         <p className="mt-auto pt-3 text-[12px] text-slate-600">
           <span className={cn("font-semibold tabular-nums", cambio >= 0 ? "text-emerald-700" : "text-rose-600")}>

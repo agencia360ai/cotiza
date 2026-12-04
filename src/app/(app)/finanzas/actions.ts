@@ -43,7 +43,9 @@ export async function actualizarFinanzas(): Promise<Ok<{ errores: string[] }> | 
       .upsert({ org_id: ctx.orgId, actualizado: new Date().toISOString(), datos: foto }, { onConflict: "org_id" });
     if (error) return { ok: false, error: /fin_estado|does not exist|schema cache/i.test(error.message) ? "Falta correr la migración 0056." : error.message };
 
-    // Cuentas nuevas: se crean con lo que se sugiere; las ya configuradas no se tocan.
+    // Cuentas nuevas: se crean con lo que se sugiere; las ya configuradas no se
+    // tocan. Una vez elegidas las cuentas a la vista, una que aparezca después
+    // en QuickBooks llega oculta: se muestra si alguien la elige.
     const { data: existentes } = await db.from("fin_cuentas").select("qbo_account_id").eq("org_id", ctx.orgId);
     const conocidas = new Set((existentes ?? []).map((c) => String((c as { qbo_account_id: unknown }).qbo_account_id)));
     const nuevas = foto.cuentas
@@ -54,6 +56,7 @@ export async function actualizarFinanzas(): Promise<Ok<{ errores: string[] }> | 
         nombre: c.nombre,
         tipo: tipoSugerido(c, foto.meses.map((m) => m.cierre[c.id]).filter((v): v is number => typeof v === "number")),
         orden: conocidas.size + i,
+        visible: conocidas.size === 0,
       }));
     if (nuevas.length) await db.from("fin_cuentas").insert(nuevas);
 
