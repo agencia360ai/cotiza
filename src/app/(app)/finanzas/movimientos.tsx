@@ -10,7 +10,7 @@ import { fechaCorta } from "./formato";
 
 type Filtro = "todo" | "entradas" | "salidas" | "internas";
 
-/** Los últimos movimientos de bancos y caja en libros, para revisar de dónde sale un número. */
+/** Los últimos movimientos en libros de las cuentas a la vista, para revisar de dónde sale un número. */
 export function Movimientos({ movimientos, cuentas }: { movimientos: MovimientoCat[]; cuentas: CuentaBanco[] }) {
   const [abierto, setAbierto] = useState(false);
   const [filtro, setFiltro] = useState<Filtro>("todo");

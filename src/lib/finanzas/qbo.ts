@@ -24,7 +24,7 @@ const HERRAMIENTAS = {
 };
 
 /** Cuántos movimientos recientes se guardan para mostrar (el resto queda en los totales por mes). */
-const RECIENTES = 80;
+const RECIENTES = 200;
 
 const mensaje = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const errorDe = (r: QboToolResult): string | null => {

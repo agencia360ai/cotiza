@@ -89,7 +89,7 @@ export function GraficaFlujo({ meses }: { meses: MesCaja[] }) {
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-sm font-semibold text-slate-900">{titulo}</h3>
-          <p className="mt-0.5 text-[11px] text-slate-500">Lo que entró y salió de bancos y caja, según los libros. Sin transferencias entre cuentas propias.</p>
+          <p className="mt-0.5 text-[11px] text-slate-500">Lo que entró y salió de las cuentas a la vista. Sin transferencias entre cuentas propias.</p>
         </div>
         <Alternar vista={vista} setVista={setVista} />
       </div>
@@ -303,7 +303,7 @@ export function GraficaSaldos({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-sm font-semibold text-slate-900">{titulo}</h3>
-          <p className="mt-0.5 text-[11px] text-slate-500">Bancos y caja sumados, en libros. Bajo cero es sobregiro; la raya roja es donde se acaba la línea.</p>
+          <p className="mt-0.5 text-[11px] text-slate-500">Las cuentas a la vista, sumadas. Bajo cero es sobregiro; la raya roja es donde se acaba la línea.</p>
         </div>
         <Alternar vista={vista} setVista={setVista} />
       </div>
