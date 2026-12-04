@@ -313,3 +313,29 @@ export async function setMemberSecciones(memberId: string, secciones: string[] |
   revalidatePath("/settings/members");
   return { ok: true };
 }
+
+/**
+ * Acceso a Salud financiera (0056). Solo el OWNER lo da o lo quita, a
+ * cualquier miembro, sea cual sea su rol: un admin ve todo lo demás, pero los
+ * bancos no. Esto corre con el cliente admin, que el trigger de la base deja
+ * pasar, así que la regla del owner se cumple acá.
+ */
+export async function setMemberFinanzas(memberId: string, finanzas: boolean): Promise<Result> {
+  const ctx = await getActiveOrgContext();
+  if (!ctx) return { error: "Sin sesión" };
+  if (ctx.role !== "owner") return { error: "Solo el owner puede dar o quitar acceso a Salud financiera" };
+
+  const { error } = await (membersTable() as unknown as {
+    update: (v: Record<string, unknown>) => {
+      eq: (c: string, v: string) => { eq: (c: string, v: string) => Promise<{ error: { message: string } | null }> };
+    };
+  })
+    .update({ finanzas })
+    .eq("id", memberId)
+    .eq("org_id", ctx.orgId);
+  if (error) {
+    return { error: /finanzas/.test(error.message) ? "Falta la migración 0056 — corre el SQL y reintenta." : error.message };
+  }
+  revalidatePath("/settings/members");
+  return { ok: true };
+}

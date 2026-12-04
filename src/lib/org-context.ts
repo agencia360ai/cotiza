@@ -6,10 +6,14 @@ import { normalizarSecciones, type Seccion } from "@/lib/secciones";
 
 export const ACTIVE_ORG_COOKIE = "cotiza_active_org";
 
-/** secciones: null = ve todas (ver src/lib/secciones.ts). */
-export type OrgMembership = { org_id: string; role: string; secciones: Seccion[] | null };
+/**
+ * secciones: null = ve todas (ver src/lib/secciones.ts).
+ * finanzas: ve Salud financiera. Va aparte del rol: hay admins que no deben
+ * ver los bancos, y solo el owner lo da (0056).
+ */
+export type OrgMembership = { org_id: string; role: string; secciones: Seccion[] | null; finanzas: boolean };
 
-type FilaMembresia = { org_id: string; role: string; secciones?: unknown };
+type FilaMembresia = { org_id: string; role: string; secciones?: unknown; finanzas?: unknown };
 
 /**
  * Returns all org_ids the current user belongs to (along with role).
@@ -28,14 +32,17 @@ export const listMemberships = cache(async (): Promise<OrgMembership[]> => {
       data: FilaMembresia[] | null;
       error: { message?: string } | null;
     }>;
-  let res = await leer("org_id, role, secciones");
-  // Sin la 0050 la columna no existe y PostgREST rechaza la consulta entera:
-  // sin este reintento, todos quedarían "sin organización" hasta correrla.
+  let res = await leer("org_id, role, secciones, finanzas");
+  // Una columna que todavía no existe hace que PostgREST rechace la consulta
+  // entera: sin estos reintentos, todos quedarían "sin organización" hasta
+  // correr la migración. Sin la 0056 nadie ve finanzas, que es lo seguro.
+  if (res.error && /finanzas/.test(res.error.message ?? "")) res = await leer("org_id, role, secciones");
   if (res.error && /secciones/.test(res.error.message ?? "")) res = await leer("org_id, role");
   return (res.data ?? []).map((m) => ({
     org_id: m.org_id,
     role: m.role,
     secciones: normalizarSecciones(m.secciones),
+    finanzas: m.finanzas === true,
   }));
 });
 
@@ -69,6 +76,7 @@ export const getActiveOrgContext = cache(async (): Promise<{
   orgId: string;
   role: string;
   secciones: Seccion[] | null;
+  finanzas: boolean;
 } | null> => {
   const supabase = await createClient();
   const { data: u } = await supabase.auth.getUser();
@@ -86,5 +94,6 @@ export const getActiveOrgContext = cache(async (): Promise<{
     orgId: active.org_id,
     role: active.role,
     secciones: active.secciones,
+    finanzas: active.finanzas,
   };
 });
