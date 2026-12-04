@@ -35,3 +35,21 @@ export async function sinAcceso(...secciones: Seccion[]): Promise<string | null>
   const visibles = seccionesVisibles(ctx.role, ctx.secciones);
   return secciones.some((s) => visibles.includes(s)) ? null : "No tienes acceso a esta sección.";
 }
+
+/**
+ * Salud financiera: solo quien tiene el permiso `finanzas` (0056), sea cual sea
+ * su rol. Ni las secciones ni ser admin alcanzan.
+ */
+export async function exigirFinanzas(): Promise<void> {
+  const ctx = await getActiveOrgContext();
+  if (!ctx) redirect("/onboarding");
+  if (!ctx.finanzas) redirect(primeraRuta(ctx.role, ctx.secciones));
+}
+
+/** Para server actions de finanzas: el contexto, o el error a devolver. */
+export async function contextoFinanzas(): Promise<{ orgId: string; userId: string } | { error: string }> {
+  const ctx = await getActiveOrgContext();
+  if (!ctx) return { error: "Sin organización" };
+  if (!ctx.finanzas) return { error: "No tienes acceso a Salud financiera." };
+  return { orgId: ctx.orgId, userId: ctx.user.id };
+}

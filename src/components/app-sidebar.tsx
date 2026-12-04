@@ -17,6 +17,7 @@ import {
   TrendingUp,
   Sparkles,
   Landmark,
+  HeartPulse,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { NavCounts } from "@/lib/nav-counts";
@@ -25,7 +26,8 @@ import type { Seccion } from "@/lib/secciones";
 type CountKey = keyof NavCounts;
 
 type NavItem = {
-  seccion: Seccion;
+  // "finanzas" no es una sección: es un permiso aparte, que solo da el owner.
+  seccion: Seccion | "finanzas";
   href: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -38,6 +40,10 @@ type NavItem = {
 // Tres grupos, según el handoff: lo que YA es negocio arriba, lo que todavía no
 // lo es en el medio, y los catálogos abajo.
 const GRUPOS: { label: string; items: NavItem[] }[] = [
+  {
+    label: "Dirección",
+    items: [{ seccion: "finanzas", href: "/finanzas", label: "Salud financiera", icon: HeartPulse }],
+  },
   {
     label: "Operación",
     items: [
@@ -86,6 +92,7 @@ type Props = {
   counts?: NavCounts;
   secciones: Seccion[];
   verConfiguracion: boolean;
+  verFinanzas?: boolean;
 };
 
 function Pastilla({ n, alerta }: { n: number; alerta?: boolean }) {
@@ -102,7 +109,7 @@ function Pastilla({ n, alerta }: { n: number; alerta?: boolean }) {
   );
 }
 
-export function AppSidebar({ org, user, showOrgSwitcher = false, counts, secciones, verConfiguracion }: Props) {
+export function AppSidebar({ org, user, showOrgSwitcher = false, counts, secciones, verConfiguracion, verFinanzas = false }: Props) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -112,7 +119,10 @@ export function AppSidebar({ org, user, showOrgSwitcher = false, counts, seccion
     desktop.addEventListener("change", closeOnDesktop);
     return () => desktop.removeEventListener("change", closeOnDesktop);
   }, []);
-  const grupos = GRUPOS.map((g) => ({ ...g, items: g.items.filter((i) => secciones.includes(i.seccion)) })).filter(
+  const grupos = GRUPOS.map((g) => ({
+    ...g,
+    items: g.items.filter((i) => (i.seccion === "finanzas" ? verFinanzas : secciones.includes(i.seccion))),
+  })).filter(
     (g) => g.items.length > 0,
   );
 

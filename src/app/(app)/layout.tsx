@@ -41,6 +41,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         counts={counts}
         secciones={secciones}
         verConfiguracion={verConfiguracion(ctx.role, ctx.secciones)}
+        verFinanzas={ctx.finanzas}
       />
       <main id="contenido" className="min-w-0 flex-1">{children}</main>
     </div>

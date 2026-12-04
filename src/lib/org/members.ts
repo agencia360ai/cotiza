@@ -19,6 +19,7 @@ export type OrgMember = {
   wa_phone: string | null;
   last_sign_in_at: string | null;
   secciones: Seccion[] | null;
+  finanzas: boolean;
 };
 
 /** Cómo se llama este miembro en pantalla: su nombre, o el email sin el dominio. */
@@ -54,16 +55,18 @@ export async function listOrgMembers(orgId: string): Promise<OrgMember[]> {
     wa_phone?: string | null;
     display_name?: string | null;
     secciones?: unknown;
+    finanzas?: unknown;
   };
   const traer = (cols: string) =>
     admin.from("org_members").select(cols).eq("org_id", orgId).order("created_at", { ascending: true }) as unknown as Promise<{
       data: Row[] | null;
       error: { message?: string } | null;
     }>;
-  // Escalera por migración pendiente: sin 0050 no hay secciones, sin 0046 no hay
-  // display_name, sin 0044 no hay wa_phone. La lista igual sale — solo pierde
-  // esa columna.
-  let res = await traer("id, user_id, role, created_at, wa_phone, display_name, secciones");
+  // Escalera por migración pendiente: sin 0056 no hay finanzas, sin 0050 no hay
+  // secciones, sin 0046 no hay display_name, sin 0044 no hay wa_phone. La lista
+  // igual sale — solo pierde esa columna.
+  let res = await traer("id, user_id, role, created_at, wa_phone, display_name, secciones, finanzas");
+  if (res.error && /finanzas/.test(res.error.message ?? "")) res = await traer("id, user_id, role, created_at, wa_phone, display_name, secciones");
   if (res.error && /secciones/.test(res.error.message ?? "")) res = await traer("id, user_id, role, created_at, wa_phone, display_name");
   if (res.error && /display_name/.test(res.error.message ?? "")) res = await traer("id, user_id, role, created_at, wa_phone");
   if (res.error && /wa_phone/.test(res.error.message ?? "")) res = await traer("id, user_id, role, created_at");
@@ -81,6 +84,7 @@ export async function listOrgMembers(orgId: string): Promise<OrgMember[]> {
         wa_phone: m.wa_phone ?? null,
         display_name: m.display_name ?? null,
         secciones: normalizarSecciones(m.secciones),
+        finanzas: m.finanzas === true,
         email: data?.user?.email ?? "—",
         last_sign_in_at: data?.user?.last_sign_in_at ?? null,
       };

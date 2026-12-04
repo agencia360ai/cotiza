@@ -1,10 +1,10 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { Eye, Loader2, Trash2, User } from "lucide-react";
+import { Eye, HeartPulse, Loader2, Trash2, User } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { resumenAcceso, rolSinRestriccion, type Seccion } from "@/lib/secciones";
-import { changeMemberRole, removeMember, setMemberWaPhone, setMemberDisplayName, setMemberSecciones } from "./actions";
+import { changeMemberRole, removeMember, setMemberWaPhone, setMemberDisplayName, setMemberSecciones, setMemberFinanzas } from "./actions";
 import { AccesoPicker } from "./acceso-picker";
 
 type Member = {
@@ -18,6 +18,7 @@ type Member = {
   wa_phone?: string | null;
   display_name?: string | null;
   secciones?: Seccion[] | null;
+  finanzas?: boolean;
 };
 
 const ROLE_OPTIONS = [
@@ -42,7 +43,7 @@ function fmtRelative(iso: string | null): string {
   return fmtDateShort(iso);
 }
 
-export function MembersTable({ members, canManage }: { members: Member[]; canManage: boolean }) {
+export function MembersTable({ members, canManage, esOwner = false }: { members: Member[]; canManage: boolean; esOwner?: boolean }) {
   if (members.length === 0) {
     return (
       <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
@@ -53,14 +54,15 @@ export function MembersTable({ members, canManage }: { members: Member[]; canMan
   return (
     <ul className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200 bg-white">
       {members.map((m) => (
-        <MemberRow key={m.id} member={m} canManage={canManage} />
+        <MemberRow key={m.id} member={m} canManage={canManage} esOwner={esOwner} />
       ))}
     </ul>
   );
 }
 
-function MemberRow({ member, canManage }: { member: Member; canManage: boolean }) {
+function MemberRow({ member, canManage, esOwner }: { member: Member; canManage: boolean; esOwner: boolean }) {
   const [role, setRole] = useState(member.role);
+  const [finanzas, setFinanzas] = useState(member.finanzas === true);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [tel, setTel] = useState(member.wa_phone ?? "");
@@ -113,6 +115,19 @@ function MemberRow({ member, canManage }: { member: Member; canManage: boolean }
         setTel(member.wa_phone ?? "");
       } else {
         setTel(limpio);
+      }
+    });
+  }
+
+  // Solo el owner lo ve y lo cambia: ni ser admin da acceso a los bancos.
+  function cambiarFinanzas(next: boolean) {
+    setFinanzas(next);
+    setError(null);
+    startTransition(async () => {
+      const r = await setMemberFinanzas(member.id, next);
+      if (r && "error" in r) {
+        setFinanzas(!next);
+        setError(r.error);
       }
     });
   }
@@ -201,6 +216,20 @@ function MemberRow({ member, canManage }: { member: Member; canManage: boolean }
                 </span>
               ) : null}
             </div>
+          ) : null}
+          {esOwner ? (
+            <label className="mt-1 inline-flex min-h-8 cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={finanzas}
+                disabled={pending}
+                onChange={(e) => cambiarFinanzas(e.target.checked)}
+                className="size-3.5 accent-emerald-600"
+              />
+              <HeartPulse className={cn("size-3.5", finanzas ? "text-emerald-600" : "text-slate-400")} />
+              Salud financiera
+              <span className="font-normal text-slate-400">· bancos y caja, aparte del rol</span>
+            </label>
           ) : null}
           {error ? <p className="mt-0.5 text-[11px] text-red-600">{error}</p> : null}
         </div>

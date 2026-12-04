@@ -94,7 +94,8 @@ function guardiaDe(dir: string): string | null {
 
 test("cada carpeta de (app) tiene el guardia de su sección", () => {
   const carpetas = readdirSync(APP, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && d.name !== "settings")
+    // settings y finanzas no son secciones: tienen su propio guardia (abajo).
+    .filter((d) => d.isDirectory() && d.name !== "settings" && d.name !== "finanzas")
     .map((d) => d.name);
   assert.ok(carpetas.length > 10, "se leyeron las carpetas de rutas");
   for (const c of carpetas) {
@@ -104,6 +105,9 @@ test("cada carpeta de (app) tiene el guardia de su sección", () => {
   }
   assert.equal(guardiaDe(join(process.cwd(), "src/app/carta")), "cotizaciones", "src/app/carta/layout.tsx");
   assert.match(readFileSync(join(APP, "settings/layout.tsx"), "utf8"), /exigirConfiguracion\(\)/);
+  // Salud financiera va por el permiso `finanzas`, no por rol ni sección: un
+  // admin sin el permiso no entra.
+  assert.match(readFileSync(join(APP, "finanzas/layout.tsx"), "utf8"), /exigirFinanzas\(\)/);
 });
 
 test("cada ruta del mapa existe de verdad (un typo acá deja una sección sin guardia)", () => {

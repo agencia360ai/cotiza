@@ -65,7 +65,7 @@ export default async function MembersPage() {
             Miembros activos ({enriched.length})
           </h2>
         </header>
-        <MembersTable members={enriched} canManage={canManage} />
+        <MembersTable members={enriched} canManage={canManage} esOwner={ctx.role === "owner"} />
       </section>
     </div>
   );

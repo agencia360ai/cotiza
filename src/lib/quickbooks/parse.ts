@@ -112,7 +112,7 @@ type PnlRow = { group?: string; Summary?: { ColData?: { value?: string }[] }; Ro
 type PnlColumn = { ColTitle?: string; ColType?: string; MetaData?: { Name?: string; Value?: string }[] };
 
 // Un valor contable de QBO: "1,234.56" · "(62.00)" (negativo) · "" (sin dato).
-function montoDe(raw: string | undefined): number {
+export function montoDe(raw: string | undefined): number {
   if (!raw) return 0;
   const neg = /^\s*\(.*\)\s*$/.test(raw);
   const v = Number(raw.replace(/[^0-9.-]/g, ""));
@@ -124,7 +124,7 @@ const ES_INGRESO = (g: string) => g === "income" || g === "otherincome";
 const ES_GASTO = (g: string) => g === "cogs" || g === "expenses" || g === "otherexpenses" || g.includes("expense");
 
 /** El reporte dentro de lo que contestó el gateway, o null si no es JSON. */
-function reporteDe(result: QboToolResult): unknown | null {
+export function reporteDe(result: QboToolResult): unknown | null {
   let json: unknown = result.structuredContent;
   if (json === undefined) {
     const text = (result.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n").trim();
