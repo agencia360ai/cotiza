@@ -72,10 +72,15 @@ export function TarjetaCuenta({
       {editando ? <Configurar v={v} onListo={() => setEditando(false)} /> : null}
 
       <div className="mt-3 flex items-end justify-between gap-3">
+        {/* Lo grande es lo disponible: lo que hay a mano. El saldo va abajo,
+            chico; en una cuenta con sobregiro, negativo no es "sin plata". */}
         <div>
-          <p className="text-[11px] text-slate-500">Hoy</p>
-          <p className={cn("text-[24px] font-bold leading-tight tracking-[-0.02em] tabular-nums", v.hoy < 0 ? "text-rose-600" : "text-slate-900")}>
-            {bal(v.hoy)}
+          <p className="text-[11px] text-slate-500">Disponible</p>
+          <p className={cn("text-[24px] font-bold leading-tight tracking-[-0.02em] tabular-nums", v.disponible < 0 ? "text-rose-600" : "text-slate-900")}>
+            {bal(v.disponible)}
+          </p>
+          <p className="text-[11px] text-slate-500">
+            Saldo <span className={cn("font-semibold tabular-nums", v.hoy < 0 ? "text-rose-600" : "text-slate-700")}>{bal(v.hoy)}</span>
           </p>
         </div>
         <span
@@ -173,7 +178,7 @@ export function OtrasCuentas({ cuentas, render }: { cuentas: VistaCuenta[]; rend
                   {!v.visible ? " · oculta" : ""}
                 </span>
               </span>
-              <span className={cn("shrink-0 text-[13px] font-semibold tabular-nums", v.hoy < 0 ? "text-rose-600" : "text-slate-900")}>{bal(v.hoy)}</span>
+              <span className={cn("shrink-0 text-[13px] font-semibold tabular-nums", v.disponible < 0 ? "text-rose-600" : "text-slate-900")}>{bal(v.disponible)}</span>
             </button>
             {abierta === v.id ? <div className="px-3 pb-3">{render(v)}</div> : null}
           </li>
@@ -242,7 +247,7 @@ function Linea({ v }: { v: VistaCuenta }) {
           Línea {balCompact(v.limite)} · usada <span className="font-semibold text-slate-700">{Math.round(uso * 100)}%</span>
         </span>
         <span>
-          Disponible <span className="font-semibold tabular-nums text-slate-900">{balCompact(v.disponible)}</span>
+          Usado <span className="font-semibold tabular-nums text-slate-700">{balCompact(Math.max(0, -v.hoy))}</span>
         </span>
       </div>
       <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-100" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(uso * 100)} aria-label={`Uso del sobregiro de ${v.nombre}`}>

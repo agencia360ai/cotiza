@@ -12,7 +12,7 @@ import {
   type CuentaBanco,
   type LibroCuenta,
 } from "./reportes-core";
-import { mesesAtras, resumirMeses, type FotoFinanzas } from "./salud-core";
+import { mesesAtras, resumirMeses, saldosDiarios, type FotoFinanzas } from "./salud-core";
 
 const HERRAMIENTAS = {
   cuentas: /^(search|find|query)_?accounts$/i,
@@ -172,6 +172,7 @@ export async function traerFotoFinanzas(hoy: string): Promise<FotoFinanzas> {
       porCobrar,
       conciliaciones,
       errores,
+      diarios: saldosDiarios(libros, cuentas, desde),
     };
   });
 }

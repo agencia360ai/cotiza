@@ -211,6 +211,67 @@ export function promedioMensual(meses: MesCaja[], valor: (m: MesCaja) => number,
 export const salidaRecurrente = (m: MesCaja) =>
   (m.categorias.planilla ?? 0) + (m.categorias.gastos ?? 0) + (m.categorias.impuestos ?? 0) + (m.categorias.otros_egresos ?? 0);
 
+// ── Saldo en libros día a día ───────────────────────────────────────────────
+
+/** [fecha, saldo al cierre de ese día], solo los días en que cambió; el primero es el saldo inicial. */
+export type SerieDiaria = [string, number][];
+
+/**
+ * El saldo en libros de cada cuenta al cierre de cada día con movimiento.
+ * Sirve para comparar un saldo subido del banco con lo que decían los libros
+ * ESE día, no a fin de mes. Arranca el día anterior a `desde` con el saldo
+ * inicial del libro mayor; una cuenta sin libro queda con su saldo actual.
+ */
+export function saldosDiarios(libros: LibroCuenta[], cuentas: CuentaBanco[], desde: string): Record<string, SerieDiaria> {
+  const antes = sumarDias(desde, -1);
+  const out: Record<string, SerieDiaria> = {};
+  for (const c of cuentas) out[c.id] = [[antes, c.saldoLibros]];
+  for (const l of libros) {
+    const serie: SerieDiaria = [[antes, l.saldoInicial]];
+    let saldo = l.saldoInicial;
+    for (const m of [...l.movimientos].sort((a, b) => a.fecha.localeCompare(b.fecha))) {
+      saldo = r2(saldo + m.monto);
+      if (serie[serie.length - 1][0] === m.fecha) serie[serie.length - 1][1] = saldo;
+      else serie.push([m.fecha, saldo]);
+    }
+    out[l.id] = serie;
+  }
+  return out;
+}
+
+/** El saldo de una serie al cierre de `fecha`: el último día con dato hasta esa fecha. */
+export function saldoAl(serie: SerieDiaria | undefined, fecha: string): number | null {
+  if (!serie?.length || serie[0][0] > fecha) return null;
+  let lo = 0;
+  let hi = serie.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (serie[mid][0] <= fecha) lo = mid;
+    else hi = mid - 1;
+  }
+  return serie[lo][1];
+}
+
+export type PuntoSeguimiento = { fecha: string; banco: number; libros: number | null; diferencia: number | null };
+
+/**
+ * El registro de lo subido del banco, cada saldo junto a lo que decían los
+ * libros ese mismo día. Si en un día se subió más de una vez, cuenta el último.
+ */
+export function seguimientoBanco(saldos: (SaldoBanco & { creado?: string })[], serie: SerieDiaria | undefined): PuntoSeguimiento[] {
+  const porDia = new Map<string, SaldoBanco & { creado?: string }>();
+  for (const s of saldos) {
+    const ya = porDia.get(s.fecha);
+    if (!ya || (s.creado ?? "") > (ya.creado ?? "")) porDia.set(s.fecha, s);
+  }
+  return [...porDia.values()]
+    .sort((a, b) => a.fecha.localeCompare(b.fecha))
+    .map((s) => {
+      const libros = saldoAl(serie, s.fecha);
+      return { fecha: s.fecha, banco: s.saldo, libros, diferencia: libros === null ? null : r2(s.saldo - libros) };
+    });
+}
+
 // ── Capas por cuenta ────────────────────────────────────────────────────────
 
 export type SaldoBanco = { id?: string; fecha: string; saldo: number; disponible: number | null; limite: number | null; archivo?: string | null };
@@ -256,9 +317,14 @@ export function vistaCuenta(
   const fresco = banco !== null && diasBanco !== null && diasBanco <= DIAS_BANCO_FRESCO;
   const saldoHoy = fresco ? banco!.saldo : c.saldoLibros;
   const limite = cfg.limite ?? (cfg.tipo === "sobregiro" ? banco?.limite ?? null : null);
+  // Con sobregiro y límite conocido, lo disponible es SIEMPRE límite + saldo.
+  // El "disponible" del banco no sirve para esto: Banco Aliado muestra ahí el
+  // mismo saldo, sin la línea, y pasaba por encima del límite configurado.
+  // Sin límite, el del banco vale solo si incluye una línea (es mayor que el
+  // saldo). En una corriente, el del banco gana: descuenta lo retenido.
   let disponible: number;
-  if (fresco && banco!.disponible !== null) disponible = banco!.disponible;
-  else if (cfg.tipo === "sobregiro") disponible = (limite ?? 0) + saldoHoy;
+  if (cfg.tipo === "sobregiro" && limite !== null) disponible = limite + saldoHoy;
+  else if (fresco && banco!.disponible !== null && (cfg.tipo !== "sobregiro" || banco!.disponible > saldoHoy)) disponible = banco!.disponible;
   else disponible = saldoHoy;
   return {
     id: c.id,
@@ -445,6 +511,8 @@ export type FotoFinanzas = {
   porCobrar: Pendiente[] | null;
   conciliaciones: { herramienta: string | null; filas: ConciliacionLeida[]; error: string | null };
   errores: string[];
+  /** Saldo en libros al cierre de cada día con movimiento, por cuenta (ver saldosDiarios). */
+  diarios?: Record<string, SerieDiaria>;
 };
 
 const esFecha = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -471,5 +539,6 @@ export function normalizarFoto(raw: unknown): FotoFinanzas | null {
       error: typeof o.conciliaciones?.error === "string" ? o.conciliaciones.error : null,
     },
     errores: lista<string>(o.errores)?.filter((e) => typeof e === "string") ?? [],
+    diarios: o.diarios && typeof o.diarios === "object" ? o.diarios : undefined,
   };
 }
