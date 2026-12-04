@@ -166,12 +166,29 @@ test("vistaCuenta: el saldo del banco reciente manda; uno viejo no", () => {
   assert.equal(viejo.diasBanco, 33);
 });
 
-test("vistaCuenta: el disponible que dice el banco gana; el límite leído sirve si no hay configurado", () => {
+test("vistaCuenta: con sobregiro, lo disponible es límite + saldo, diga lo que diga el banco", () => {
   const banistmo = CUENTAS.find((c) => c.id === "85")!;
   const v = vistaCuenta(banistmo, cfg("sobregiro"), { fecha: "2026-12-04", saldo: -40000, disponible: 59000, limite: 100000 }, null, "2026-12-04");
-  assert.equal(v.disponible, 59000);
-  assert.equal(v.limite, 100000);
+  assert.equal(v.limite, 100000, "el límite leído sirve si no hay configurado");
+  assert.equal(v.disponible, 60000);
   assert.equal(v.usoLinea, 0.4);
+
+  // Banco Aliado: la captura trae como "disponible" el mismo saldo, sin la línea.
+  const aliado = CUENTAS.find((c) => c.id === "84")!;
+  const a = vistaCuenta(aliado, cfg("sobregiro", 75000), { fecha: "2026-12-04", saldo: 5133.96, disponible: 5133.96, limite: null }, null, "2026-12-04");
+  assert.equal(a.disponible, 80133.96);
+  assert.equal(a.usoLinea, 0);
+});
+
+test("vistaCuenta: sin límite, el disponible del banco vale solo si trae una línea", () => {
+  const aliado = CUENTAS.find((c) => c.id === "84")!;
+  const sinLinea = vistaCuenta(aliado, cfg("sobregiro"), { fecha: "2026-12-04", saldo: 5133.96, disponible: 5133.96, limite: null }, null, "2026-12-04");
+  assert.equal(sinLinea.disponible, 5133.96);
+  const conLinea = vistaCuenta(aliado, cfg("sobregiro"), { fecha: "2026-12-04", saldo: -1000, disponible: 69000, limite: null }, null, "2026-12-04");
+  assert.equal(conLinea.disponible, 69000);
+  const general = CUENTAS.find((c) => c.id === "87")!;
+  const retenido = vistaCuenta(general, cfg("corriente"), { fecha: "2026-12-04", saldo: 69120.55, disponible: 68000, limite: null }, null, "2026-12-04");
+  assert.equal(retenido.disponible, 68000, "en una corriente, el disponible del banco descuenta lo retenido");
 });
 
 test("liquidez: inversiones aparte; un sobregiro sin límite se avisa", () => {
@@ -378,4 +395,39 @@ test("soloCuentas: el flujo de las cuentas que cuentan, sin las puente", () => {
 test("tipoSugerido: la Caja General es puente, no caja", () => {
   assert.equal(tipoSugerido({ id: "1", nombre: "Caja General", numero: "1103", subtipo: "Checking", saldoLibros: 119.96 }), "otra");
   assert.equal(tipoSugerido({ id: "2", nombre: "Caja Menuda - Oficina", numero: "1101", subtipo: "Checking", saldoLibros: 100 }), "caja");
+});
+
+// ── Banco vs libros: el registro de lo subido ────────────────────────────────
+
+import { saldoAl, saldosDiarios, seguimientoBanco } from "../src/lib/finanzas/salud-core";
+
+test("saldosDiarios: el saldo en libros al cierre de cada día con movimiento", () => {
+  const d = saldosDiarios(parseLibroMayor(LIBRO), CUENTAS, "2026-11-01");
+  assert.deepEqual(d["87"], [
+    ["2026-10-31", 35632.28],
+    ["2026-11-10", 37280.61],
+    ["2026-11-11", 67280.61],
+    ["2026-11-25", 67576.61],
+  ]);
+  assert.deepEqual(d["84"], [["2026-10-31", 1742.89]], "sin libro: su saldo actual");
+  assert.equal(saldoAl(d["87"], "2026-11-12"), 67280.61);
+  assert.equal(saldoAl(d["87"], "2026-11-11"), 67280.61);
+  assert.equal(saldoAl(d["87"], "2026-10-15"), null, "antes de la serie no se inventa");
+  assert.equal(saldoAl(d["87"], "2026-12-04"), 67576.61);
+});
+
+test("seguimientoBanco: cada saldo subido junto a los libros de ese día; el último del día gana", () => {
+  const d = saldosDiarios(parseLibroMayor(LIBRO), CUENTAS, "2026-11-01");
+  const p = seguimientoBanco(
+    [
+      { fecha: "2026-11-20", saldo: 68000, disponible: null, limite: null, creado: "2026-11-20T10:00:00Z" },
+      { fecha: "2026-11-12", saldo: 66000, disponible: null, limite: null, creado: "2026-11-12T10:00:00Z" },
+      { fecha: "2026-11-12", saldo: 67300, disponible: null, limite: null, creado: "2026-11-12T15:00:00Z" },
+    ],
+    d["87"],
+  );
+  assert.deepEqual(p, [
+    { fecha: "2026-11-12", banco: 67300, libros: 67280.61, diferencia: 19.39 },
+    { fecha: "2026-11-20", banco: 68000, libros: 67280.61, diferencia: 719.39 },
+  ]);
 });

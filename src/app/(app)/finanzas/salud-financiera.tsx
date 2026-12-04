@@ -27,6 +27,7 @@ import { GraficaProyeccion } from "./proyeccion";
 import { Vencimientos } from "./vencimientos";
 import { SubirArchivo, type ClaseSubida } from "./subir";
 import { Movimientos } from "./movimientos";
+import { BancoVsLibros } from "./seguimiento";
 import { fechaCorta, mesLargo } from "./formato";
 
 const panel = "rounded-card border border-line bg-surface shadow-[0_1px_2px_rgba(15,23,42,.04)]";
@@ -179,6 +180,14 @@ export function SaludFinanciera({ datos, orgId, hoy }: { datos: DatosFinanzas; o
                 );
               })()}
             </section>
+
+            <BancoVsLibros
+              cuentas={vistas.filter((v) => operativas.has(v.id))}
+              saldos={datos.saldos}
+              diarios={foto.diarios}
+              meses={foto.meses}
+              hoy={hoy}
+            />
 
             <section aria-labelledby="titulo-meses">
               <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
