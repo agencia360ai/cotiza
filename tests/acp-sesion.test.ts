@@ -15,7 +15,7 @@ const DET = readFileSync(join(process.cwd(), "tests/fixtures/acp-detalle.html"),
 // El detalle con dos anexos, escritos como los escribe el Canal (sin comillas).
 const DET_CON_ANEXOS = DET.replace(
   "</body>",
-  '<p class="">Anexos</p> <u><a class="selectNumberAttachment" style="cursor:pointer;" data-anexos=215698-1>1</a></u>&nbsp; <u><a class="selectNumberAttachment" style="cursor:pointer;" data-anexos=215698-2>2</a></u></body>',
+  '<p class="">Anexos</p> <u><a class="selectNumberAttachment" style="cursor:pointer;" data-anexos=215698-1>1</a></u>&nbsp; <u><a class="selectNumberAttachment" style="cursor:pointer;" data-anexos=215698-2>2</a></u>&nbsp; <u><a class="selectNumberAttachment" style="cursor:pointer;" data-anexos=215698-3.>3.</a></u>&nbsp; <u><a class="selectNumberAttachment" style="cursor:pointer;" data-anexos=215698-4>4</a></u></body>',
 );
 
 function pagina(n: number, total: number): string {
@@ -92,7 +92,10 @@ function servidor(opts: { paginas: number; bloquear?: boolean }) {
       const k = url.searchParams.get("rfqNumberAttachment");
       if (!(ses as { detalle?: boolean } | undefined)?.detalle) return res.writeHead(200, { "Content-Type": "image/jpeg" }).end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
       if (k === "215698-1") return res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": "inline; filename=215698-1.pdf" }).end("%PDF-1.7 anexo 1");
-      return res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": `inline; filename=${k}.xlsx` }).end("PK excel");
+      if (k === "215698-2") return res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": `inline; filename=${k}.xlsx` }).end("PK excel");
+      // Como el real: la clave lleva el punto ("215649-2."); sin él, o si no existe, una imagen notFound.jpg.
+      if (k === "215698-3.") return res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": "inline; filename=215698-3..pdf" }).end("%PDF-1.7 anexo 3");
+      return res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Disposition": "inline; filename=notFound.jpg" }).end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     }
     if (url.pathname.startsWith("/sli/Comunes/")) {
       // Como el real: la impresión sale suelta; el resto solo dentro de la
@@ -162,10 +165,11 @@ test("bajarDocumentosAcp: abre el detalle en la sesión y baja pliegos, anexos e
       "Texto completo de clausulas.pdf",
       "Anexo 1.pdf",
       "Anexo 2.xlsx",
+      "Anexo 3.pdf",
       "Informacion adicional por linea/Linea 01 - Soporte de TV interactiva.pdf",
     ]);
     assert.deepEqual([...guardados.keys()], r.subidos, "cada archivo se guarda apenas llega");
-    assert.deepEqual(r.omitidos, ["Instrucciones generales.pdf"]);
+    assert.deepEqual(r.omitidos, ["Instrucciones generales.pdf", "Anexo 4"], "la imagen notFound.jpg no se guarda como anexo");
     assert.match(guardados.get("Pliego de cargos - Partes 1 y 2.pdf") ?? "", /ImpresionPliegoCargo_1_2\?po_header=1494422&p_rfq=215698/);
     assert.equal(guardados.get("Anexo 2.xlsx"), "PK excel", "un anexo que no es PDF también se baja, con su extensión");
     const iDetalle = visto.indexOf("GET /sli/Licitaciones/LicitacionHeader");
@@ -185,7 +189,7 @@ test("bajarDocumentosAcp: lo que no alcanza el tiempo queda como omitido", async
       { deadlineTs: Date.now() - 1 },
     );
     assert.deepEqual(r.subidos, []);
-    assert.ok(r.omitidos.length === 8 && r.omitidos.every((o) => o.endsWith("(no alcanzó el tiempo)")));
+    assert.ok(r.omitidos.length === 10 && r.omitidos.every((o) => o.endsWith("(no alcanzó el tiempo)")));
   });
 });
 
