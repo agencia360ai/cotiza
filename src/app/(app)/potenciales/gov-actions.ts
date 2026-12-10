@@ -6,6 +6,7 @@ import { getActiveOrgId } from "@/lib/org-context";
 import { sinAcceso } from "@/lib/acceso";
 import { syncGovTenders, TIPO_TO_ID, ID_TO_TIPO, safeIso } from "@/lib/panamacompra/sync";
 import { syncAcpTenders, detalleAcpParaLicitaciones, TIPO_CANAL, type StatsAcp } from "@/lib/acp/sync";
+import { bajarDocumentosAcp } from "@/lib/acp/sli";
 import { evaluateTender } from "@/lib/panamacompra/evaluate";
 import {
   hasPanamaCompraConfig,
@@ -509,6 +510,44 @@ export async function uploadGovTenderDocToDropbox(
     return { ok: true, data: { nombre: safe, subido: true, path: up.path } };
   } catch (e) {
     return { error: e instanceof Error ? e.message : "No se pudo bajar/subir el documento" };
+  }
+}
+
+// Pliegos del Canal de Panamá → carpeta de Dropbox. Equivale a bajar los
+// documentos de PanamaCompra: después funcionan "Analizar" y el checklist.
+export async function bajarPliegosCanal(govId: string): Promise<Result<{ subidos: string[]; omitidos: string[]; folderUrl: string | null }>> {
+  const c = await ctx();
+  if (!c.ok) return { error: c.error };
+  if (!hasDropboxConfig()) return { error: "Faltan las credenciales de Dropbox en Vercel." };
+  const { data: g } = (await c.supabase
+    .from("gov_tenders")
+    .select("tipo, raw")
+    .eq("id", govId)
+    .eq("org_id", c.orgId)
+    .maybeSingle()) as { data: { tipo: string | null; raw: { detalle?: unknown; numero?: unknown; headerId?: unknown } | null } | null };
+  if (!g) return { error: "No encontrada" };
+  if (g.tipo !== TIPO_CANAL) return { error: "Esta licitación no es del Canal de Panamá." };
+  const ruta = g.raw?.detalle;
+  const numero = g.raw?.numero;
+  const headerId = g.raw?.headerId;
+  if (typeof ruta !== "string" || typeof numero !== "string" || typeof headerId !== "string") {
+    return { error: "A esta licitación del Canal le faltan datos para pedir sus pliegos; toca Actualizar en Potenciales del gobierno." };
+  }
+  const carpeta = await createGovTenderFolder(govId);
+  if ("error" in carpeta) return { error: carpeta.error };
+  try {
+    const { archivos, omitidos } = await bajarDocumentosAcp(ruta, numero, headerId);
+    const subidos: string[] = [];
+    for (const a of archivos) {
+      // overwrite: volver a bajarlos reemplaza, no acumula "(1)", "(2)".
+      await uploadFile(`${carpeta.data.path}/${a.nombre}`, a.bytes, { overwrite: true });
+      subidos.push(a.nombre);
+    }
+    if (subidos.length === 0) return { error: "El Canal no entregó ningún pliego para esta licitación. Ábrela en su sitio para revisarla." };
+    revalidatePath("/potenciales");
+    return { ok: true, data: { subidos, omitidos, folderUrl: carpeta.data.url } };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "No se pudieron bajar los pliegos del Canal" };
   }
 }
 

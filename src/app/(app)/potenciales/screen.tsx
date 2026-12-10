@@ -73,6 +73,7 @@ import {
   getGovTenderForTender,
   setSubmissionDocEstado,
   analyzeGovTenderDocs,
+  bajarPliegosCanal,
   analyzeSubmissionDocs,
   resolveSubmissionDoc,
   saveSubmissionPlan,
@@ -2606,6 +2607,8 @@ function GovLicitacionPanel({
   const [someterBusy, setSometerBusy] = useState(false);
   const [prog, setProg] = useState<{ done: number; total: number; current: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [pliegosBusy, setPliegosBusy] = useState(false);
+  const [pliegosMsg, setPliegosMsg] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -2636,6 +2639,27 @@ function GovLicitacionPanel({
     ) : null;
 
   const g = gov; // narrow
+
+  async function bajarPliegos() {
+    setPliegosBusy(true);
+    setErr(null);
+    setPliegosMsg(null);
+    try {
+      const r = await bajarPliegosCanal(g.govId);
+      if ("error" in r) setErr(r.error);
+      else {
+        setPliegosMsg(
+          `${r.data.subidos.length} PDF en la carpeta: ${r.data.subidos.join(", ")}.` +
+            (r.data.omitidos.length ? ` El Canal no publica: ${r.data.omitidos.join(", ")}.` : ""),
+        );
+        if (r.data.folderUrl && !g.dropboxFolderUrl) setGov({ ...g, dropboxFolderUrl: r.data.folderUrl });
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Se cortó la descarga — reintenta");
+    } finally {
+      setPliegosBusy(false);
+    }
+  }
 
   async function analizar() {
     setAnalyzeBusy(true);
@@ -2713,7 +2737,7 @@ function GovLicitacionPanel({
   const canal = g.fuente === "canal";
   const errTexto =
     canal && err && /no tiene documentos|sube los documentos|baja primero/i.test(err)
-      ? "La carpeta todavía no tiene los pliegos del Canal. Ábrelos con «Abrir en el Canal», guárdalos como PDF en la carpeta de Dropbox y vuelve a intentar."
+      ? "La carpeta todavía no tiene los pliegos del Canal: toca «Bajar pliegos a la carpeta» y vuelve a intentar."
       : err;
 
   return (
@@ -2738,21 +2762,36 @@ function GovLicitacionPanel({
         <div className="rounded-lg bg-white p-2.5 ring-1 ring-inset ring-sky-100">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Pliegos del Canal</span>
-            {g.url ? (
-              <a
-                href={g.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700"
+            <div className="flex items-center gap-1.5">
+              {g.url ? (
+                <a
+                  href={g.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-sky-700 hover:bg-sky-50"
+                >
+                  <ExternalLink className="size-3" /> Ver en el Canal
+                </a>
+              ) : null}
+              <button
+                type="button"
+                onClick={bajarPliegos}
+                disabled={pliegosBusy}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
               >
-                <ExternalLink className="size-3" /> Abrir en el Canal
-              </a>
-            ) : null}
+                {pliegosBusy ? <Loader2 className="size-3 animate-spin" /> : null}
+                {pliegosBusy ? "Bajando del Canal…" : "Bajar pliegos a la carpeta"}
+              </button>
+            </div>
           </div>
-          <p className="mt-1.5 text-[11px] text-slate-500">
-            El Canal publica el pliego en su sitio: Pliego de cargos (Parte 1 y 2, Parte 3 y 4) y el texto completo de cláusulas.
-            Guárdalos como PDF en la carpeta de Dropbox; con eso funcionan el análisis y el checklist de abajo.
-          </p>
+          {pliegosMsg ? (
+            <p className="mt-1.5 text-[11px] text-emerald-700">{pliegosMsg}</p>
+          ) : (
+            <p className="mt-1.5 text-[11px] text-slate-500">
+              Baja del Canal la impresión de la licitación, el pliego de cargos (Partes 1 y 2, 3 y 4), las cláusulas y la información
+              adicional de cada línea a la carpeta de Dropbox. Después funcionan el análisis y el checklist de abajo.
+            </p>
+          )}
         </div>
       ) : null}
       {/* Análisis IA */}

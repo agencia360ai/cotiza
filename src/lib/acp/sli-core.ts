@@ -22,7 +22,15 @@ export type ItemAcp = {
   headerId: string | null;
 };
 
-export type LineaAcp = { linea: number; descripcion: string; unidad: string | null; cantidad: number | null; categoria: string | null };
+export type LineaAcp = {
+  linea: number;
+  descripcion: string;
+  unidad: string | null;
+  cantidad: number | null;
+  categoria: string | null;
+  /** Id de la línea en el SLI: con él se pide su "Información adicional". */
+  poLinea?: string | null;
+};
 
 export type DetalleAcp = {
   numero: string | null;
@@ -194,6 +202,7 @@ export function parseDetalle(html: string): DetalleAcp {
       unidad: nulo(textoDe(bloque.match(/<div class="col-lg-2 col-md-2 col-sm-2 col-xs-2">([\s\S]*?)<\/div>/i)?.[1] ?? "")),
       cantidad: cantidad ? Number(cantidad.replace(/,/g, "")) : null,
       categoria: nulo(textoDe(bloque.match(/<div class="col-lg-3 col-md-2 col-sm-2 hidden-xs"[^>]*>([\s\S]*?)<\/div>/i)?.[1] ?? "")),
+      poLinea: bloque.match(/data-poline="(\d+)"/i)?.[1] ?? null,
     });
   });
 
@@ -241,3 +250,34 @@ export function detalleParaLicitaciones(d: DetalleAcp, at: string) {
 
 /** El número con el que se guarda en Licitaciones: no choca con los de PanamaCompra. */
 export const numeroLicitaciones = (numero: string) => `ACP-${numero}`;
+
+export type DocumentoAcp = { nombre: string; ruta: string };
+
+/**
+ * Los documentos de una licitación en el SLI. Salen de los mismos enlaces que
+ * abren los botones del detalle ("Pliego de cargos: Parte 1 y 2", etc.). La
+ * impresión de la licitación se puede pedir suelta; los pliegos solo responden
+ * dentro de la sesión que abrió el detalle (si no, devuelven una imagen de
+ * "File not found").
+ */
+export function documentosAcp(numero: string, headerId: string, lineas: LineaAcp[] = []): DocumentoAcp[] {
+  const n = encodeURIComponent(numero);
+  const h = encodeURIComponent(headerId);
+  return [
+    { nombre: `Licitacion ${numero} - Impresion.pdf`, ruta: `/sli/Comunes/GetReporte_ImpresionRFQ?po_header=${h}` },
+    { nombre: "Pliego de cargos - Partes 1 y 2.pdf", ruta: `/sli/Comunes/ImpresionPliegoCargo_1_2?po_header=${h}&p_rfq=${n}` },
+    { nombre: "Pliego de cargos - Partes 3 y 4.pdf", ruta: `/sli/Comunes/ImpresionPliegoCargo_3_4?p_rfq=${n}` },
+    { nombre: "Texto completo de clausulas.pdf", ruta: "/sli/Comunes/GetPliegoUnico" },
+    { nombre: "Instrucciones generales.pdf", ruta: `/sli/Comunes/ImpresionIntruccionesGenerales?po_header=${h}&p_rfq=${n}` },
+    ...lineas
+      .filter((l) => l.poLinea)
+      .slice(0, 15)
+      .map((l) => ({
+        nombre: `Linea ${l.linea} - informacion adicional.pdf`,
+        ruta: `/sli/Comunes/ImpresionInformacionAdicional?po_lineid=${encodeURIComponent(l.poLinea!)}`,
+      })),
+  ];
+}
+
+/** ¿Los bytes son un PDF? El SLI responde 200 con una imagen cuando no encuentra el documento. */
+export const esPdf = (b: Uint8Array) => b.length > 4 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46;

@@ -40,6 +40,7 @@ import {
   listGovTenders,
   refreshGovTenders,
   refreshAcpTenders,
+  bajarPliegosCanal,
   followGovTender,
   enrichGovTender,
   createGovTenderFolder,
@@ -275,8 +276,8 @@ function ParticiparUnificado({
   // Estado de cada paso derivado de la data persistida (fuente de verdad).
   const done: Record<PartPaso, boolean> = {
     carpeta: !!r.dropbox_folder_path,
-    docs: !!r.doc_analisis || esCanal(r),
-    checklist: !!r.docs_someter || esCanal(r),
+    docs: !!r.doc_analisis,
+    checklist: !!r.docs_someter,
     migrar: !!r.converted_tender_id,
     listo: !!r.converted_tender_id,
   };
@@ -1098,10 +1099,10 @@ export function GovTendersBoard({
     // Snapshot inicial para decidir qué saltar (reanudar).
     const ini = rows.find((r) => r.id === id);
     let folderPath = ini?.dropbox_folder_path ?? null;
-    // Del Canal no hay documentos que bajar de PanamaCompra: se salta ese paso.
+    // Del Canal los documentos se bajan del SLI, no de PanamaCompra.
     const canal = !!ini && esCanal(ini);
-    const yaAnalisis = !!ini?.doc_analisis || canal;
-    const yaChecklist = !!ini?.docs_someter || canal;
+    const yaAnalisis = !!ini?.doc_analisis;
+    const yaChecklist = !!ini?.docs_someter;
     const yaMigrado = !!ini?.converted_tender_id;
     setP({ corriendo: true, error: null, paso: "carpeta", sub: "", pct: 3 });
     const msg = (e: unknown) => (e instanceof Error ? e.message : "error");
@@ -1122,21 +1123,31 @@ export function GovTendersBoard({
       // 2) Documentos del pliego: bajar los que falten + analizar con IA.
       if (!yaAnalisis) {
         try {
-          setP({ paso: "docs", sub: "leyendo el pliego…", pct: 12 });
-          const docsRes = await listGovTenderDocs(id);
-          if ("error" in docsRes) throw new Error(docsRes.error);
-          setRows((prev) =>
-            prev.map((x) => (x.id === id ? { ...x, dropbox_folder_path: docsRes.data.folderPath, dropbox_folder_url: docsRes.data.folderUrl } : x)),
-          );
-          const pend = docsRes.data.docs.filter((d) => !d.existe);
-          for (let i = 0; i < pend.length; i++) {
-            setP({ paso: "docs", sub: `bajando documentos ${i + 1}/${pend.length}`, pct: 12 + Math.round(((i + 1) / Math.max(1, pend.length)) * 26) });
-            await uploadGovTenderDocToDropbox(id, pend[i].nombre, pend[i].url).catch(() => null);
+          if (canal) {
+            setP({ paso: "docs", sub: "bajando los pliegos del Canal…", pct: 14 });
+            const b = await bajarPliegosCanal(id);
+            if ("error" in b) throw new Error(b.error);
+            setP({ paso: "docs", sub: "analizando requisitos con IA…", pct: 44 });
+            const an = await analyzeGovTenderDocs(id);
+            if ("error" in an) throw new Error(an.error);
+            setRows((prev) => prev.map((x) => (x.id === id ? { ...x, doc_analisis: an.data.analisis } : x)));
+          } else {
+            setP({ paso: "docs", sub: "leyendo el pliego…", pct: 12 });
+            const docsRes = await listGovTenderDocs(id);
+            if ("error" in docsRes) throw new Error(docsRes.error);
+            setRows((prev) =>
+              prev.map((x) => (x.id === id ? { ...x, dropbox_folder_path: docsRes.data.folderPath, dropbox_folder_url: docsRes.data.folderUrl } : x)),
+            );
+            const pend = docsRes.data.docs.filter((d) => !d.existe);
+            for (let i = 0; i < pend.length; i++) {
+              setP({ paso: "docs", sub: `bajando documentos ${i + 1}/${pend.length}`, pct: 12 + Math.round(((i + 1) / Math.max(1, pend.length)) * 26) });
+              await uploadGovTenderDocToDropbox(id, pend[i].nombre, pend[i].url).catch(() => null);
+            }
+            setP({ paso: "docs", sub: "analizando requisitos con IA…", pct: 44 });
+            const an = await analyzeGovTenderDocs(id);
+            if ("error" in an) throw new Error(an.error);
+            setRows((prev) => prev.map((x) => (x.id === id ? { ...x, doc_analisis: an.data.analisis } : x)));
           }
-          setP({ paso: "docs", sub: "analizando requisitos con IA…", pct: 44 });
-          const an = await analyzeGovTenderDocs(id);
-          if ("error" in an) throw new Error(an.error);
-          setRows((prev) => prev.map((x) => (x.id === id ? { ...x, doc_analisis: an.data.analisis } : x)));
         } catch (e) {
           softError = `Documentos: ${msg(e)} — reintenta con Reanudar.`;
         }
