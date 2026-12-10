@@ -1,0 +1,100 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { esBloqueoWaf, fechaAcp, parseDetalle, parseResultados, tokenDe, valorDe } from "../src/lib/acp/sli-core";
+
+// Páginas del SLI tal como las sirve el Canal (recortadas). En la de resultados
+// la primera tarjeta trae `href` y la segunda `orig_href`, como queda después
+// de que corre el JS del sitio: se tienen que leer las dos.
+const RES = readFileSync(join(process.cwd(), "tests/fixtures/acp-resultados.html"), "utf8");
+const DET = readFileSync(join(process.cwd(), "tests/fixtures/acp-detalle.html"), "utf8");
+
+test("fechaAcp: hora de Panamá a ISO, con AM/PM", () => {
+  assert.equal(fechaAcp("10-dic-2026&nbsp;09:00 AM"), "2026-12-10T14:00:00.000Z");
+  assert.equal(fechaAcp("27-oct-2026 01:38 PM"), "2026-10-27T18:38:00.000Z");
+  assert.equal(fechaAcp("01-ene-2027 12:05 AM"), "2027-01-01T05:05:00.000Z");
+  assert.equal(fechaAcp("15-set-2026"), "2026-09-15T05:00:00.000Z");
+  assert.equal(fechaAcp("mañana"), null);
+  assert.equal(fechaAcp(null), null);
+});
+
+test("tokenDe: el token del formulario que se pide", () => {
+  assert.equal(tokenDe(RES, "frmBusqueda3"), "tok-busqueda-123");
+  assert.equal(tokenDe(RES, "frmSearchResult"), "tok-search-456");
+  assert.equal(tokenDe("<html></html>"), null);
+});
+
+test("parseResultados: cada licitación con sus campos y la página siguiente", () => {
+  const r = parseResultados(RES);
+  assert.equal(r.estatus, "ABIERTAS");
+  assert.equal(r.siguiente, 2);
+  assert.equal(r.items.length, 2);
+  const [a, b] = r.items;
+  assert.deepEqual(a, {
+    numero: "215669",
+    titulo: "ADQUISICIÓN DE MOTORES WEG PARA REMOLCADORES",
+    tipo: "Licitación Pública",
+    agente: "RAMBOA MORENO, ANTONIO",
+    publicada: "2026-12-01T13:51:00.000Z",
+    revisada: "2026-12-09T12:43:00.000Z",
+    cierre: "2026-12-10T14:00:00.000Z",
+    unidad: "INVENTARIO AREA 3",
+    enmienda: "1",
+    detalle: "/sli/LicitacionesBusqueda/RedirectLicitaciones?HeaderId=1494340&estatusCodigo=AN&tipoLicitacion=LP&tieneACR=False&NumeroLicitacion=215669",
+    headerId: "1494340",
+  });
+  assert.equal(b.numero, "215368");
+  assert.equal(b.titulo, "MANTENIMIENTO DE AIRES ACONDICIONADOS & CHILLERS EN EDIFICIO 721");
+  assert.equal(b.tipo, "Licitación Negociada Precio Mas Bajo");
+  assert.equal(b.cierre, "2026-12-10T17:30:00.000Z");
+  assert.equal(b.revisada, null, "un campo que la tarjeta no trae queda null");
+  assert.equal(b.enmienda, null);
+  assert.match(b.detalle, /tipoLicitacion=NEG%20\(PMB\)/);
+});
+
+test("parseResultados: la última página no tiene siguiente; la bienvenida no es resultados", () => {
+  const ultima = RES.replace(/<li class="PagedList-skipToNext">[\s\S]*?<\/li>/, "");
+  assert.equal(parseResultados(ultima).siguiente, null);
+  const bienvenida = parseResultados("<html><body><h1>Bienvenido al Sistema de Licitaciones por Internet (SLI)</h1></body></html>");
+  assert.equal(bienvenida.estatus, null);
+  assert.deepEqual(bienvenida.items, []);
+});
+
+test("parseDetalle: datos, contacto, entrega y líneas con su categoría", () => {
+  const d = parseDetalle(DET);
+  assert.equal(d.numero, "215698");
+  assert.equal(d.tipo, "Licitación Pública Precio Mas Bajo");
+  assert.equal(d.descripcion, "TV INTERACTIVA Y SOPORTE DE TV - INI");
+  assert.equal(d.estatus, "ANUNCIO");
+  assert.equal(d.cierre, "2026-12-10T15:00:00.000Z");
+  assert.equal(d.agente, "OLMEDO, JESSICA YANITZEL DE");
+  assert.equal(d.correo, "jydiaz@pancanal.com");
+  assert.equal(d.telefono, "276-1754");
+  assert.equal(d.unidad, "INI-INGENIERÍA", "la etiqueta viene envuelta en un enlace");
+  assert.equal(d.lugarEntrega, "CANAL DE PANAMA DIVISION DE INGENIERIA EDIFICIO NO. 721, COROZAL OESTE COROZAL OESTE");
+  assert.equal(d.terminosPago, "NETO 30 DÍAS");
+  assert.deepEqual(d.lineas, [
+    { linea: 1, descripcion: "Soporte de TV interactiva", unidad: "EACH", cantidad: 4, categoria: "Electrical & Electronics" },
+    { linea: 2, descripcion: "Unidad condensadora 5 TR R-410A", unidad: "EACH", cantidad: 2, categoria: "Refrigeration" },
+  ]);
+});
+
+test("valorDe y esBloqueoWaf", () => {
+  assert.equal(valorDe(DET, "No existe"), null);
+  assert.equal(esBloqueoWaf("<title>Error</title> ACP-WAF This page can't be displayed."), true);
+  assert.equal(esBloqueoWaf(RES), false);
+});
+
+import { detalleParaLicitaciones, numeroLicitaciones } from "../src/lib/acp/sli-core";
+
+test("detalleParaLicitaciones: el detalle del Canal en la forma del pliego de PanamaCompra", () => {
+  const g = detalleParaLicitaciones(parseDetalle(DET), "2026-12-10T13:00:00.000Z");
+  assert.equal(g.objeto, "TV INTERACTIVA Y SOPORTE DE TV - INI");
+  assert.equal(g.modalidadAdjudicacion, "Licitación Pública Precio Mas Bajo");
+  assert.deepEqual(g.contacto, { nombre: "OLMEDO, JESSICA YANITZEL DE", cargo: "Agente de compras", telefono: "276-1754", correo: "jydiaz@pancanal.com" });
+  assert.equal(g.entidad.unidadCompra, "INI-INGENIERÍA");
+  assert.equal(g.items.length, 2);
+  assert.match(g.descripcion ?? "", /2\. Unidad condensadora 5 TR R-410A \(Refrigeration\)/);
+  assert.equal(numeroLicitaciones("215698"), "ACP-215698");
+});

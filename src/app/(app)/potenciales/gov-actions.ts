@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getActiveOrgId } from "@/lib/org-context";
 import { sinAcceso } from "@/lib/acceso";
 import { syncGovTenders, TIPO_TO_ID, ID_TO_TIPO, safeIso } from "@/lib/panamacompra/sync";
+import { syncAcpTenders, detalleAcpParaLicitaciones, TIPO_CANAL, type StatsAcp } from "@/lib/acp/sync";
 import { evaluateTender } from "@/lib/panamacompra/evaluate";
 import {
   hasPanamaCompraConfig,
@@ -306,7 +307,6 @@ export async function evaluateGovTender(govId: string): Promise<Result<{ eval: G
 export async function enrichGovTender(govId: string): Promise<Result<{ detalle: GovDetalle }>> {
   const c = await ctx();
   if (!c.ok) return { error: c.error };
-  if (!hasPanamaCompraConfig()) return { error: "Faltan PANAMACOMPRA_USER / PANAMACOMPRA_PASSWORD en Vercel." };
   const { data: g } = (await c.supabase
     .from("gov_tenders")
     .select("tipo, precio_ref, raw")
@@ -314,6 +314,21 @@ export async function enrichGovTender(govId: string): Promise<Result<{ detalle: 
     .eq("org_id", c.orgId)
     .maybeSingle()) as { data: { tipo: string | null; precio_ref: number | null; raw: unknown } | null };
   if (!g) return { error: "No encontrada" };
+  // Las del Canal de Panamá no están en PanamaCompra: el detalle sale del SLI.
+  if (g.tipo === TIPO_CANAL) {
+    const ruta = (g.raw as { detalle?: unknown } | null)?.detalle;
+    if (typeof ruta !== "string") return { error: "Esta licitación del Canal no tiene enlace de detalle." };
+    try {
+      const detalle = await detalleAcpParaLicitaciones(ruta);
+      const { error } = await c.supabase.from("gov_tenders").update({ detalle }).eq("id", govId).eq("org_id", c.orgId);
+      if (error) return { error: error.message };
+      revalidatePath("/potenciales");
+      return { ok: true, data: { detalle } };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : "No se pudo traer el detalle del Canal" };
+    }
+  }
+  if (!hasPanamaCompraConfig()) return { error: "Faltan PANAMACOMPRA_USER / PANAMACOMPRA_PASSWORD en Vercel." };
   const rw = g.raw as { idProcesosContratacionFlujos?: string | number } | null;
   const idFlujos = rw?.idProcesosContratacionFlujos;
   const idTipo = idTipoDe(g.tipo, g.raw);
@@ -1284,6 +1299,18 @@ export async function refreshGovTenders(full?: boolean): Promise<
   const r = await syncGovTenders(c.supabase, c.orgId, full ? { full: true } : undefined);
   if ("error" in r) return { error: r.error };
   revalidatePath("/potenciales");
+  return { ok: true, data: r.data };
+}
+
+// "Actualizar" del Canal de Panamá: una sola vez por Actualizar (el escaneo de
+// PanamaCompra da varias vueltas; el Canal no lo necesita).
+export async function refreshAcpTenders(): Promise<Result<StatsAcp>> {
+  const c = await ctx();
+  if (!c.ok) return { error: c.error };
+  const r = await syncAcpTenders(c.supabase, c.orgId, { deadlineTs: Date.now() + 200_000 });
+  if ("error" in r) return { error: r.error };
+  revalidatePath("/potenciales");
+  revalidatePath("/licitaciones");
   return { ok: true, data: r.data };
 }
 

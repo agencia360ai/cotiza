@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createAdminClient, hasAdminCredentials } from "@/lib/supabase/admin";
 import { syncGovTenders, type Db } from "@/lib/panamacompra/sync";
+import { syncAcpTenders } from "@/lib/acp/sync";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -40,6 +41,11 @@ export async function GET(req: Request) {
   // ese orden no se cumpla (el interactivo "Actualizar" sigue siendo incremental).
   const results: Record<string, unknown> = {};
   for (const orgId of orgIds) {
+    // Canal de Panamá primero y con tope propio: son unas pocas páginas, y si
+    // fuera después, el escaneo completo de PanamaCompra se comería el tiempo.
+    const canal = await syncAcpTenders(admin, orgId, { deadlineTs: Math.min(deadlineTs, Date.now() + 70_000) }).catch((e: unknown) => ({
+      error: e instanceof Error ? e.message : "error",
+    }));
     // Loops por org con cursores reanudables: repite el escaneo completo hasta
     // agotar todas las páginas (truncados vacío) o quedarse sin tiempo. Así el
     // nightly cubre TODO en una corrida cuando alcanza — sin dejar "más páginas".
@@ -52,7 +58,7 @@ export async function GET(req: Request) {
       last = { ...r.data, pasadas };
       if (r.data.truncados.length === 0) break; // ciclo completo
     }
-    results[orgId] = last;
+    results[orgId] = { panamacompra: last, canal: "error" in canal ? { error: canal.error } : canal.data };
   }
   return NextResponse.json({ ok: true, orgs: orgIds.length, results });
 }

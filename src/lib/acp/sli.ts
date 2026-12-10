@@ -1,0 +1,162 @@
+import "server-only";
+import { fetch as undiciFetch, Agent } from "undici";
+import { SLI_BASE, esBloqueoWaf, parseDetalle, parseResultados, tokenDe, type DetalleAcp, type ItemAcp } from "./sli-core";
+
+// Cliente del SLI del Canal de Panamá. No hay API: se navega como un navegador
+// (la búsqueda vive en la sesión ASP.NET), con cookies propias y los headers
+// de Chrome. El Canal tiene un firewall (ACP-WAF) que bloquea por un rato a
+// quien entra sin pinta de navegador: por eso nunca se manda una petición
+// "pelada", y las páginas se piden una tras otra, con una pausa corta.
+
+const agente = new Agent({ connect: { timeout: 20_000 } });
+// Solo para pruebas: apuntar el cliente a un SLI de mentira.
+const base = () => process.env.ACP_SLI_BASE || SLI_BASE;
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const PAUSA_MS = 350;
+
+export class AcpBloqueado extends Error {
+  constructor() {
+    super("El firewall del Canal de Panamá bloqueó la consulta. Suele levantarse solo en un rato; reintenta más tarde.");
+    this.name = "AcpBloqueado";
+  }
+}
+
+const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+class Sesion {
+  private cookies = new Map<string, string>();
+  private referer = `${base()}/sli/`;
+
+  private guardarCookies(h: Headers) {
+    const lista = typeof (h as { getSetCookie?: () => string[] }).getSetCookie === "function" ? (h as unknown as { getSetCookie: () => string[] }).getSetCookie() : [];
+    for (const c of lista) {
+      const [par] = c.split(";");
+      const i = par.indexOf("=");
+      if (i > 0) this.cookies.set(par.slice(0, i).trim(), par.slice(i + 1).trim());
+    }
+  }
+
+  private headers(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      "User-Agent": UA,
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+      "Accept-Language": "es-PA,es;q=0.9,en;q=0.8",
+      "Upgrade-Insecure-Requests": "1",
+      "Sec-Fetch-Dest": "document",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-User": "?1",
+      Referer: this.referer,
+      ...(this.cookies.size ? { Cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ") } : {}),
+      ...extra,
+    };
+  }
+
+  /** Pide una página siguiendo las redirecciones a mano (para no perder cookies en el camino). */
+  async pedir(ruta: string, opts: { metodo?: "GET" | "POST"; form?: URLSearchParams } = {}): Promise<string> {
+    let url = new URL(ruta, base()).toString();
+    let metodo = opts.metodo ?? "GET";
+    let cuerpo: string | undefined = opts.form?.toString();
+    for (let salto = 0; salto < 6; salto++) {
+      const r = await undiciFetch(url, {
+        method: metodo,
+        headers: this.headers(cuerpo ? { "Content-Type": "application/x-www-form-urlencoded", Origin: base() } : {}),
+        body: cuerpo,
+        redirect: "manual",
+        dispatcher: agente,
+        signal: AbortSignal.timeout(30_000),
+      });
+      this.guardarCookies(r.headers as unknown as Headers);
+      const destino = r.headers.get("location");
+      if (r.status >= 300 && r.status < 400 && destino) {
+        this.referer = url;
+        url = new URL(destino, url).toString();
+        metodo = "GET";
+        cuerpo = undefined;
+        continue;
+      }
+      const html = await r.text();
+      if (esBloqueoWaf(html) || r.status === 403) throw new AcpBloqueado();
+      if (r.status >= 400) throw new Error(`El SLI del Canal respondió HTTP ${r.status} en ${new URL(url).pathname}`);
+      this.referer = url;
+      return html;
+    }
+    throw new Error("El SLI del Canal redirigió demasiadas veces");
+  }
+}
+
+/** Busca por estatus (AN = abiertas) y categoría ("TODOS" o una categoría del SLI). */
+async function buscar(s: Sesion, categoria: string, token: string): Promise<string> {
+  const form = new URLSearchParams();
+  form.append("Descripcion", "");
+  form.append("Descripcion", "");
+  form.append("NumeroLicitacion", "");
+  form.append("status", "AN");
+  form.append("EstatusSeleccionadoID", "AN");
+  form.append("categorias", categoria);
+  form.append("CategoriaSeleccionadaID", categoria);
+  form.append("__RequestVerificationToken", token);
+  const html = await s.pedir("/sli/LicitacionesBusqueda/LicitacionesBusquedaParametros", { metodo: "POST", form });
+  // Si el POST no dejó la lista (respondió la bienvenida), los resultados viven
+  // en la sesión: se piden directo.
+  return parseResultados(html).estatus ? html : s.pedir("/sli/LicitacionesBusqueda/BusquedaLicitacionesResultados");
+}
+
+async function recorrer(s: Sesion, primera: string, vencido: () => boolean, maxPaginas: number): Promise<{ items: ItemAcp[]; completo: boolean; html: string }> {
+  const vistos = new Map<string, ItemAcp>();
+  let html = primera;
+  let pagina = 1;
+  for (;;) {
+    const r = parseResultados(html);
+    if (!r.estatus && pagina === 1) throw new Error("El SLI del Canal no devolvió la lista de licitaciones (cambió la página o se perdió la sesión)");
+    for (const it of r.items) if (!vistos.has(it.numero)) vistos.set(it.numero, it);
+    if (!r.siguiente || r.siguiente <= pagina) return { items: [...vistos.values()], completo: true, html };
+    if (pagina >= maxPaginas || vencido()) return { items: [...vistos.values()], completo: false, html };
+    pagina = r.siguiente;
+    await dormir(PAUSA_MS);
+    html = await s.pedir(`/sli/LicitacionesBusqueda/BusquedaLicitacionesResultados?pagina=${pagina}`);
+  }
+}
+
+export type ListadoAcp = {
+  items: ItemAcp[];
+  completo: boolean;
+  /** Números que salieron en las categorías del rubro (Refrigeration) */
+  porCategoria: Map<string, string>;
+  sesion: Sesion;
+};
+
+/** Todas las licitaciones abiertas del Canal, más las que caen en las categorías del rubro de Dicec. */
+export async function listarAbiertas(opts: { deadlineTs: number; categorias?: string[]; maxPaginas?: number }): Promise<ListadoAcp> {
+  const vencido = () => Date.now() > opts.deadlineTs;
+  const s = new Sesion();
+  const bienvenida = await s.pedir("/sli/LicitacionesBusqueda/Welcome");
+  const token = tokenDe(bienvenida, "frmBusqueda3");
+  if (!token) throw new Error("El SLI del Canal no trajo el formulario de búsqueda");
+  const todas = await recorrer(s, await buscar(s, "TODOS", token), vencido, opts.maxPaginas ?? 60);
+
+  const porCategoria = new Map<string, string>();
+  for (const cat of opts.categorias ?? []) {
+    if (vencido()) break;
+    try {
+      const t = tokenDe(todas.html, "frmBusqueda3") ?? token;
+      await dormir(PAUSA_MS);
+      const r = await recorrer(s, await buscar(s, cat, t), vencido, 10);
+      for (const it of r.items) porCategoria.set(it.numero, cat);
+    } catch (e) {
+      if (e instanceof AcpBloqueado) throw e;
+      /* una categoría que falla no tumba el listado */
+    }
+  }
+  return { items: todas.items, completo: todas.completo, porCategoria, sesion: s };
+}
+
+/** El detalle de una licitación (la ruta RedirectLicitaciones que trae la lista). */
+export async function detalleAcp(s: Sesion | null, ruta: string): Promise<DetalleAcp> {
+  const sesion = s ?? new Sesion();
+  if (!s) await sesion.pedir("/sli/LicitacionesBusqueda/Welcome");
+  await dormir(PAUSA_MS);
+  return parseDetalle(await sesion.pedir(ruta));
+}
+
+export type { Sesion };
