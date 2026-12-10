@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createAdminClient, hasAdminCredentials } from "@/lib/supabase/admin";
 import { syncGovTenders, type Db } from "@/lib/panamacompra/sync";
-import { syncAcpTenders } from "@/lib/acp/sync";
+import { competidoresCanalPendientes, syncAcpTenders } from "@/lib/acp/sync";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -46,6 +46,12 @@ export async function GET(req: Request) {
     const canal = await syncAcpTenders(admin, orgId, { deadlineTs: Math.min(deadlineTs, Date.now() + 70_000) }).catch((e: unknown) => ({
       error: e instanceof Error ? e.message : "error",
     }));
+    // Las del Canal que cerraron: quién se presentó y con qué monto, sin que
+    // nadie toque "Check status".
+    const competidoresCanal = await competidoresCanalPendientes(admin, orgId, {
+      deadlineTs: Math.min(deadlineTs, Date.now() + 90_000),
+      max: 4,
+    }).catch(() => 0);
     // Loops por org con cursores reanudables: repite el escaneo completo hasta
     // agotar todas las páginas (truncados vacío) o quedarse sin tiempo. Así el
     // nightly cubre TODO en una corrida cuando alcanza — sin dejar "más páginas".
@@ -58,7 +64,7 @@ export async function GET(req: Request) {
       last = { ...r.data, pasadas };
       if (r.data.truncados.length === 0) break; // ciclo completo
     }
-    results[orgId] = { panamacompra: last, canal: "error" in canal ? { error: canal.error } : canal.data };
+    results[orgId] = { panamacompra: last, canal: "error" in canal ? { error: canal.error } : canal.data, competidoresCanal };
   }
   return NextResponse.json({ ok: true, orgs: orgIds.length, results });
 }

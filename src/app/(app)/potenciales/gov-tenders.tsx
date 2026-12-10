@@ -36,11 +36,13 @@ import { formatMoney, formatMoneyExact } from "@/lib/pipeline/types";
 import { norm } from "@/lib/clients/normalize";
 import { tamizScore, BANDA_META, BANDAS_ORDEN, type TamizBanda, type TamizResult } from "@/lib/panamacompra/tamiz";
 import { SortTh, toggleSort, compareVals, type SortState } from "@/components/ui/sortable";
+import type { HistorialCanal } from "@/lib/acp/sli-core";
 import {
   listGovTenders,
   refreshGovTenders,
   refreshAcpTenders,
   bajarPliegosCanal,
+  getHistorialCanal,
   followGovTender,
   enrichGovTender,
   createGovTenderFolder,
@@ -372,6 +374,107 @@ function ParticiparUnificado({
 // Ganada + monto ganador). El último resultado queda guardado en la base y se
 // muestra al abrir sin volver a consultar. Solo hay data en procesos ya
 // cerrados (antes del acto las propuestas son secretas).
+const FECHA_HIST = new Intl.DateTimeFormat("es-PA", { timeZone: "America/Panama", day: "numeric", month: "short", year: "2-digit" });
+
+/**
+ * Historial de las del Canal del rubro: quién se presenta y con qué montos.
+ * Se llena solo: el cron consulta las propuestas de las relevantes cuando
+ * cierran. Sirve para afinar el precio de una abierta antes de presentar.
+ */
+export function HistorialCanalCard() {
+  const [h, setH] = useState<HistorialCanal | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [abierto, setAbierto] = useState(false);
+  useEffect(() => {
+    let vivo = true;
+    void getHistorialCanal()
+      .then((r) => {
+        if (!vivo) return;
+        if ("error" in r) setError(r.error);
+        else setH(r.data);
+      })
+      .catch(() => vivo && setError("No se pudo cargar el historial"));
+    return () => {
+      vivo = false;
+    };
+  }, []);
+  const n = h?.licitaciones.length ?? 0;
+  return (
+    <div className="rounded-xl border border-slate-100 bg-white p-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Historial del Canal · quién se presenta</p>
+        {n > 0 ? (
+          <button type="button" onClick={() => setAbierto((a) => !a)} className="text-[11px] font-semibold text-blue-600 hover:underline">
+            {abierto ? "Ocultar" : `Ver las ${n} anteriores`}
+          </button>
+        ) : null}
+      </div>
+      {error ? <p className="mt-2 text-[11px] text-red-700">{error}</p> : null}
+      {!h && !error ? <div className="mt-2 h-10 animate-pulse rounded-lg bg-slate-100" /> : null}
+      {h && n === 0 ? (
+        <p className="mt-1.5 text-[11px] text-slate-400">
+          Todavía no hay licitaciones del Canal cerradas con propuestas. Se llena solo: cada noche se consultan las relevantes que cerraron.
+        </p>
+      ) : null}
+      {h && n > 0 ? (
+        <>
+          <p className="mt-1 text-[11px] text-slate-500">
+            En {n} licitación{n === 1 ? "" : "es"} del Canal del rubro ya cerrada{n === 1 ? "" : "s"}. &ldquo;Más baja&rdquo; = veces que tuvo la propuesta más barata.
+          </p>
+          <div className="mt-2 overflow-x-auto rounded-lg ring-1 ring-slate-100">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-slate-100 bg-slate-50 text-left text-[10px] uppercase tracking-wide text-slate-400">
+                  <th className="px-2 py-1.5 font-semibold">Competidor</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">Veces</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">Montos</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">Más baja</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">Adjudicadas</th>
+                </tr>
+              </thead>
+              <tbody>
+                {h.frecuentes.map((f) => (
+                  <tr key={f.nombre} className="border-b border-slate-50 last:border-0">
+                    <td className="max-w-[220px] truncate px-2 py-1.5 text-slate-700" title={f.nombre}>
+                      {f.nombre}
+                    </td>
+                    <td className="px-2 py-1.5 text-right tabular-nums text-slate-700">{f.veces}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-slate-600">
+                      {f.montoMin === null ? "—" : f.montoMin === f.montoMax ? formatMoney(f.montoMin) : `${formatMoney(f.montoMin)} – ${formatMoney(f.montoMax ?? f.montoMin)}`}
+                    </td>
+                    <td className="px-2 py-1.5 text-right tabular-nums text-slate-700">{f.masBaja || "—"}</td>
+                    <td className="px-2 py-1.5 text-right tabular-nums text-slate-700">{f.adjudicadas || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {abierto ? (
+            <ul className="mt-2 divide-y divide-slate-100 text-[11px]">
+              {h.licitaciones.map((l) => (
+                <li key={l.numero} className="py-1.5">
+                  <p className="flex justify-between gap-2">
+                    <span className="min-w-0 truncate font-medium text-slate-700" title={l.titulo ?? undefined}>
+                      {l.numero} · {l.titulo ?? "—"}
+                    </span>
+                    <span className="shrink-0 text-slate-400">{l.cierre ? FECHA_HIST.format(new Date(l.cierre)) : ""}</span>
+                  </p>
+                  <p className="text-slate-500">
+                    {l.oferentes} oferente{l.oferentes === 1 ? "" : "s"}
+                    {l.menor ? ` · más baja: ${l.menor.nombre} ${formatMoneyExact(l.menor.monto)}` : ""}
+                    {l.adjudicada ? ` · adjudicada a ${l.adjudicada}` : ""}
+                    {l.dicec !== null ? ` · DICEC ${formatMoneyExact(l.dicec)}` : ""}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 export function CompetidoresCard({
   govId,
   initial,
@@ -586,7 +689,12 @@ function DetallePliego({
   onVerMisLicitaciones: () => void;
 }) {
   const d = r.detalle;
-  const competidores = <CompetidoresCard govId={r.id} initial={r.competidores} canal={esCanal(r)} />;
+  const competidores = (
+    <>
+      <CompetidoresCard govId={r.id} initial={r.competidores} canal={esCanal(r)} />
+      {esCanal(r) ? <HistorialCanalCard /> : null}
+    </>
+  );
   // Título COMPLETO al expandir (en la fila va recortado a 2 líneas).
   const encabezado = (
     <div className="rounded-xl border border-slate-100 bg-white p-3.5">
@@ -621,6 +729,9 @@ function DetallePliego({
             {busy ? "Trayendo del pliego…" : "Cargar detalle del pliego"}
           </button>
         </div>
+        {/* Las del Canal muestran competidores e historial aunque no se haya
+            cargado el detalle: una cerrada se consulta sin bajar nada más. */}
+        {esCanal(r) ? competidores : null}
       </div>
     );
   }

@@ -1,7 +1,23 @@
 import "server-only";
 import { clasificarPendientes, type Db } from "@/lib/panamacompra/sync";
-import { CATEGORIAS_DICEC, SLI_BASE, detalleParaLicitaciones, numeroLicitaciones } from "./sli-core";
-import { AcpBloqueado, detalleAcp, listarAbiertas } from "./sli";
+import { hasDropboxConfig, uploadFile } from "@/lib/dropbox/client";
+import { createAdminClient, hasAdminCredentials } from "@/lib/supabase/admin";
+import { aplicarResultadoAlTender, type CompetidoresAuto, type CompetidoresData } from "@/lib/licitaciones/resultado";
+import type { PcProponente } from "@/lib/panamacompra/client";
+import { leerActaResumen } from "@/lib/ai/leer-acta-acp";
+import {
+  CATEGORIAS_DICEC,
+  SLI_BASE,
+  cambiosAcp,
+  cruzarActa,
+  detalleParaLicitaciones,
+  numeroLicitaciones,
+  resumirHistorial,
+  tocaConsultarPropuestas,
+  type HistorialCanal,
+  type ItemAcp,
+} from "./sli-core";
+import { AcpBloqueado, bajarDocumentosAcp, detalleAcp, listarAbiertas, propuestasAcp } from "./sli";
 
 // Licitaciones del Canal de Panamá (SLI) dentro de Licitaciones, junto a las de
 // PanamaCompra: misma tabla (gov_tenders) con tipo 'canal_panama', mismo filtro
@@ -13,7 +29,17 @@ const ENTIDAD = "Autoridad del Canal de Panamá";
 /** Cuántos detalles se bajan por corrida: el resto va en la próxima. */
 const DETALLES_POR_CORRIDA = 20;
 
-export type StatsAcp = { total: number; nuevos: number; relevantes: number; conDetalle: number; completo: boolean };
+export type StatsAcp = {
+  total: number;
+  nuevos: number;
+  relevantes: number;
+  conDetalle: number;
+  completo: boolean;
+  enmiendas: number;
+  competidores: number;
+};
+/** Cuántas licitaciones con enmienda nueva vuelven a bajar sus pliegos por corrida. */
+const REBAJAS_POR_CORRIDA = 3;
 
 const faltaColumna = (e: { message?: string; code?: string } | null | undefined) =>
   !!e && (e.code === "42703" || /does not exist|could not find|schema cache/i.test(e.message ?? ""));
@@ -26,10 +52,13 @@ export async function syncAcpTenders(db: Db, orgId: string, opts: { deadlineTs: 
 
     const { data: previas } = (await db
       .from("gov_tenders")
-      .select("num_proceso")
+      .select("num_proceso, raw, converted_tender_id, dropbox_folder_path")
       .eq("org_id", orgId)
-      .eq("tipo", TIPO_CANAL)) as { data: { num_proceso: string }[] | null };
+      .eq("tipo", TIPO_CANAL)) as {
+      data: { num_proceso: string; raw: Partial<ItemAcp> | null; converted_tender_id: string | null; dropbox_folder_path: string | null }[] | null;
+    };
     const conocidas = new Set((previas ?? []).map((p) => p.num_proceso));
+    const previaDe = new Map((previas ?? []).map((p) => [p.num_proceso, p]));
 
     const base = listado.items.map((it) => ({
       org_id: orgId,
@@ -65,6 +94,9 @@ export async function syncAcpTenders(db: Db, orgId: string, opts: { deadlineTs: 
         ),
       );
     }
+
+    // Enmiendas y cierres movidos en las que ya están en Mis licitaciones.
+    const enmiendas = await avisarCambios(db, orgId, listado.items, previaDe, vencido);
 
     const relevantes = (await clasificarPendientes(db, orgId, nowIso, vencido, opts.deadlineTs)) + porCategoria.length;
 
@@ -102,6 +134,8 @@ export async function syncAcpTenders(db: Db, orgId: string, opts: { deadlineTs: 
         relevantes,
         conDetalle,
         completo: listado.completo,
+        enmiendas,
+        competidores: 0,
       },
     };
   } catch (e) {
@@ -112,4 +146,163 @@ export async function syncAcpTenders(db: Db, orgId: string, opts: { deadlineTs: 
 /** El detalle de una sola licitación del Canal, para el botón "Cargar detalle". */
 export async function detalleAcpParaLicitaciones(ruta: string) {
   return detalleParaLicitaciones(await detalleAcp(null, ruta), new Date().toISOString());
+}
+
+type Previa = { raw: Partial<ItemAcp> | null; converted_tender_id: string | null; dropbox_folder_path: string | null };
+
+/**
+ * Compara cada licitación del Canal que está en Mis licitaciones con su lectura
+ * anterior. Si hay enmienda nueva o se movió el cierre: queda el aviso en la
+ * licitación (lo muestra el panel de vigilancia), un evento en la bitácora y,
+ * con enmienda, los pliegos se vuelven a bajar a la carpeta.
+ */
+async function avisarCambios(db: Db, orgId: string, items: ItemAcp[], previaDe: Map<string, Previa>, vencido: () => boolean): Promise<number> {
+  // La bitácora la escribe el sistema (service role): RLS solo deja leerla.
+  const sistema: Db = hasAdminCredentials() ? (createAdminClient() as unknown as Db) : db;
+  const ahora = new Date().toISOString();
+  let avisos = 0;
+  let rebajas = 0;
+  for (const it of items) {
+    const previa = previaDe.get(numeroLicitaciones(it.numero));
+    if (!previa?.converted_tender_id) continue;
+    const cambios = cambiosAcp(previa.raw ? { enmienda: previa.raw.enmienda ?? null, cierre: previa.raw.cierre ?? null } : null, {
+      enmienda: it.enmienda,
+      cierre: it.cierre,
+    });
+    const tenderId = previa.converted_tender_id;
+    const patch: Record<string, unknown> = { pc_checked_at: ahora };
+    if (cambios.length) {
+      avisos++;
+      await sistema
+        .from("tender_pc_events")
+        .insert(cambios.map((c) => ({ org_id: orgId, tender_id: tenderId, campo: c.campo, antes: c.antes, despues: c.despues, resumen: c.resumen })));
+      patch.pc_changed_at = ahora;
+      patch.pc_cambio = cambios[0].resumen;
+      patch.pc_visto_at = null;
+      if (it.cierre && cambios.some((c) => c.campo === "fechaCierre")) {
+        patch.delivery_date = new Date(it.cierre).toLocaleDateString("en-CA", { timeZone: "America/Panama" });
+      }
+      // Pliegos nuevos a la carpeta: es lo que hay que releer con la enmienda.
+      if (
+        cambios.some((c) => c.campo === "enmienda") &&
+        previa.dropbox_folder_path &&
+        it.headerId &&
+        hasDropboxConfig() &&
+        rebajas < REBAJAS_POR_CORRIDA &&
+        !vencido()
+      ) {
+        rebajas++;
+        try {
+          const { archivos } = await bajarDocumentosAcp(it.detalle, it.numero, it.headerId);
+          for (const a of archivos) await uploadFile(`${previa.dropbox_folder_path}/${a.nombre}`, a.bytes, { overwrite: true });
+        } catch {
+          /* el aviso queda igual; los pliegos se pueden bajar a mano */
+        }
+      }
+    }
+    await sistema.from("tenders").update(patch).eq("id", tenderId).eq("org_id", orgId);
+  }
+  return avisos;
+}
+
+// ── Competidores (acta-cuadro resumen) ──────────────────────────────────────
+
+type FilaCanal = { raw: unknown; fecha_cierre: string | null; converted_tender_id: string | null; dropbox_folder_path?: string | null };
+
+/**
+ * Las propuestas de una licitación del Canal: la lista exacta sale de
+ * ObtenerACR y los montos, del acta-cuadro resumen (PDF) leída con IA; se
+ * cruzan por número de propuesta. Si DICEC está adjudicada, la licitación de
+ * Mis licitaciones se marca Ganada. El acta queda en la carpeta de Dropbox.
+ */
+export async function consultarCompetidoresCanal(
+  db: Db,
+  orgId: string,
+  govId: string,
+  g: FilaCanal,
+): Promise<{ ok: true; data: CompetidoresData } | { error: string }> {
+  const raw = (g.raw ?? {}) as { detalle?: unknown; numero?: unknown; headerId?: unknown };
+  if (typeof raw.detalle !== "string" || typeof raw.numero !== "string" || typeof raw.headerId !== "string") {
+    return { error: "A esta licitación del Canal le faltan datos para consultarla; toca Actualizar en Potenciales del gobierno." };
+  }
+  const abierta = !!g.fecha_cierre && +new Date(g.fecha_cierre) > Date.now();
+  try {
+    const { lista, acta, estatus } = await propuestasAcp(raw.detalle, raw.numero, raw.headerId);
+    let proponentes: PcProponente[] = lista.map((p) => ({ nombre: p.nombre, monto: null, extra: null }));
+    if (acta) {
+      try {
+        proponentes = cruzarActa(lista, await leerActaResumen(acta));
+      } catch {
+        /* sin montos: la lista igual sirve */
+      }
+      if (g.dropbox_folder_path && hasDropboxConfig()) {
+        await uploadFile(`${g.dropbox_folder_path}/Acta-cuadro resumen.pdf`, acta, { overwrite: true }).catch(() => null);
+      }
+    }
+    let auto: CompetidoresAuto | null = null;
+    if (g.converted_tender_id && proponentes.length > 0) {
+      auto = await aplicarResultadoAlTender(db, orgId, g.converted_tender_id, proponentes);
+    }
+    const data: CompetidoresData = {
+      proponentes,
+      vistaUsada: `Canal de Panamá · acta-cuadro resumen${estatus ? ` · ${estatus}` : ""}`,
+      abierta,
+      at: new Date().toISOString(),
+      auto,
+      relanzada: null,
+    };
+    if (proponentes.length > 0) {
+      await db.from("gov_tenders").update({ competidores: data }).eq("id", govId).eq("org_id", orgId);
+    }
+    return { ok: true, data };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "No se pudieron consultar las propuestas en el Canal" };
+  }
+}
+
+/** Cuántos días después del cierre se sigue mirando una licitación del Canal. */
+const DIAS_SEGUIMIENTO = 45;
+
+/**
+ * "Check status" automático: las relevantes del Canal (o las que están en Mis
+ * licitaciones) que ya cerraron y todavía no tienen propuestas; y las que están
+ * en Mis licitaciones sin adjudicar, cada pocos días, hasta que se adjudiquen.
+ */
+export async function competidoresCanalPendientes(db: Db, orgId: string, opts: { deadlineTs: number; max: number }): Promise<number> {
+  const ahora = Date.now();
+  const desde = new Date(ahora - DIAS_SEGUIMIENTO * 86400000).toISOString();
+  const { data } = (await db
+    .from("gov_tenders")
+    .select("id, raw, fecha_cierre, converted_tender_id, dropbox_folder_path, competidores, relevante")
+    .eq("org_id", orgId)
+    .eq("tipo", TIPO_CANAL)
+    .lt("fecha_cierre", new Date(ahora).toISOString())
+    .gte("fecha_cierre", desde)
+    .or("relevante.eq.true,converted_tender_id.not.is.null")
+    .order("fecha_cierre", { ascending: false })
+    .limit(60)) as { data: (FilaCanal & { id: string; competidores: CompetidoresData | null })[] | null };
+  const toca = (data ?? []).filter((f) => tocaConsultarPropuestas(f, ahora));
+  let hechas = 0;
+  for (const f of toca.slice(0, opts.max)) {
+    if (Date.now() > opts.deadlineTs) break;
+    const r = await consultarCompetidoresCanal(db, orgId, f.id, f);
+    if ("ok" in r) hechas++;
+    else if (/firewall/i.test(r.error)) break;
+  }
+  return hechas;
+}
+
+/** Historial de propuestas de las del Canal del rubro, para cotizar las abiertas. */
+export async function historialCanal(db: Db, orgId: string): Promise<HistorialCanal> {
+  const { data } = (await db
+    .from("gov_tenders")
+    .select("num_proceso, titulo, fecha_cierre, competidores")
+    .eq("org_id", orgId)
+    .eq("tipo", TIPO_CANAL)
+    .not("competidores", "is", null)
+    .order("fecha_cierre", { ascending: false })
+    .limit(200)) as { data: { num_proceso: string; titulo: string | null; fecha_cierre: string | null; competidores: CompetidoresData | null }[] | null };
+  return resumirHistorial(
+    (data ?? []).map((r) => ({ numero: r.num_proceso, titulo: r.titulo, cierre: r.fecha_cierre, proponentes: r.competidores?.proponentes ?? [] })),
+  );
 }

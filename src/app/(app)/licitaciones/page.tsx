@@ -37,7 +37,9 @@ export default async function LicitacionesPage() {
       .select("id, acto_number, objeto, entity, pc_cambio, pc_changed_at, pc_checked_at, pc_visto_at")
       .eq("org_id", orgId)
       .is("archived_at", null)
-      .in("status", ESTADOS_VIGILADOS as unknown as string[]) as unknown as Promise<{
+      // Las participadas, más las del Canal en preparación con un aviso sin ver
+      // (enmienda o cierre movido): ahí el cambio obliga a releer el pliego.
+      .or(`status.in.(${ESTADOS_VIGILADOS.join(",")}),and(acto_number.like.ACP-*,pc_changed_at.not.is.null,pc_visto_at.is.null)`) as unknown as Promise<{
       data:
         | {
             id: string;
