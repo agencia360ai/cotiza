@@ -61,7 +61,20 @@ function servidor(opts: { paginas: number; bloquear?: boolean }) {
       if (!ses) return res.writeHead(302, { Location: "/sli/Error/NotFound" }).end();
       return res.writeHead(302, { Location: "/sli/Licitaciones/LicitacionHeader" }).end();
     }
-    if (url.pathname === "/sli/Licitaciones/LicitacionHeader") return res.writeHead(200).end(ses ? DET : "sin sesion");
+    if (url.pathname === "/sli/Licitaciones/LicitacionHeader") {
+      if (ses) ses.buscada = ses.buscada ?? "detalle";
+      if (ses) (ses as { detalle?: boolean }).detalle = true;
+      return res.writeHead(200).end(ses ? DET : "sin sesion");
+    }
+    if (url.pathname.startsWith("/sli/Comunes/")) {
+      // Como el real: la impresión sale suelta; el resto solo dentro de la
+      // sesión que abrió el detalle. Si no, una imagen de "File not found".
+      const suelto = url.pathname === "/sli/Comunes/GetReporte_ImpresionRFQ";
+      const conSesion = !!(ses as { detalle?: boolean } | undefined)?.detalle;
+      if (url.pathname.endsWith("ImpresionIntruccionesGenerales")) return res.writeHead(200, { "Content-Type": "image/jpeg" }).end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      if (suelto || conSesion) return res.writeHead(200, { "Content-Type": "application/pdf" }).end(`%PDF-1.4 ${url.pathname}${url.search}`);
+      return res.writeHead(200, { "Content-Type": "image/jpeg" }).end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    }
     res.writeHead(404).end("no");
   });
   return { srv, visto };
@@ -99,5 +112,24 @@ test("listarAbiertas: el bloqueo del firewall se reporta claro", async () => {
   await conServidor({ paginas: 1, bloquear: true }, async () => {
     const { listarAbiertas, AcpBloqueado } = await import("../src/lib/acp/sli");
     await assert.rejects(listarAbiertas({ deadlineTs: Date.now() + 10_000 }), AcpBloqueado);
+  });
+});
+
+test("bajarDocumentosAcp: abre el detalle en la sesión y baja solo lo que es PDF", async () => {
+  await conServidor({ paginas: 1 }, async (visto) => {
+    const { bajarDocumentosAcp } = await import("../src/lib/acp/sli");
+    const r = await bajarDocumentosAcp("/sli/LicitacionesBusqueda/RedirectLicitaciones?HeaderId=1494422&NumeroLicitacion=215698", "215698", "1494422");
+    assert.deepEqual(r.archivos.map((a) => a.nombre), [
+      "Licitacion 215698 - Impresion.pdf",
+      "Pliego de cargos - Partes 1 y 2.pdf",
+      "Pliego de cargos - Partes 3 y 4.pdf",
+      "Texto completo de clausulas.pdf",
+      "Linea 1 - informacion adicional.pdf",
+    ]);
+    assert.deepEqual(r.omitidos, ["Instrucciones generales.pdf"]);
+    assert.match(new TextDecoder().decode(r.archivos[1].bytes), /ImpresionPliegoCargo_1_2\?po_header=1494422&p_rfq=215698/);
+    const iDetalle = visto.indexOf("GET /sli/Licitaciones/LicitacionHeader");
+    const iPliego = visto.findIndex((v) => v.includes("ImpresionPliegoCargo_1_2"));
+    assert.ok(iDetalle >= 0 && iDetalle < iPliego, "el detalle se abre antes de pedir los pliegos");
   });
 });

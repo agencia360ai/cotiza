@@ -75,8 +75,8 @@ test("parseDetalle: datos, contacto, entrega y líneas con su categoría", () =>
   assert.equal(d.lugarEntrega, "CANAL DE PANAMA DIVISION DE INGENIERIA EDIFICIO NO. 721, COROZAL OESTE COROZAL OESTE");
   assert.equal(d.terminosPago, "NETO 30 DÍAS");
   assert.deepEqual(d.lineas, [
-    { linea: 1, descripcion: "Soporte de TV interactiva", unidad: "EACH", cantidad: 4, categoria: "Electrical & Electronics" },
-    { linea: 2, descripcion: "Unidad condensadora 5 TR R-410A", unidad: "EACH", cantidad: 2, categoria: "Refrigeration" },
+    { linea: 1, descripcion: "Soporte de TV interactiva", unidad: "EACH", cantidad: 4, categoria: "Electrical & Electronics", poLinea: "4087118" },
+    { linea: 2, descripcion: "Unidad condensadora 5 TR R-410A", unidad: "EACH", cantidad: 2, categoria: "Refrigeration", poLinea: null },
   ]);
 });
 
@@ -97,4 +97,31 @@ test("detalleParaLicitaciones: el detalle del Canal en la forma del pliego de Pa
   assert.equal(g.items.length, 2);
   assert.match(g.descripcion ?? "", /2\. Unidad condensadora 5 TR R-410A \(Refrigeration\)/);
   assert.equal(numeroLicitaciones("215698"), "ACP-215698");
+});
+
+import { documentosAcp, esPdf } from "../src/lib/acp/sli-core";
+
+test("documentosAcp: los enlaces de los botones del detalle, con la información adicional de cada línea", () => {
+  const d = parseDetalle(DET);
+  assert.equal(d.lineas[0].poLinea, "4087118");
+  assert.equal(d.lineas[1].poLinea, null);
+  const docs = documentosAcp("215698", "1494422", d.lineas);
+  assert.deepEqual(
+    docs.map((x) => x.ruta),
+    [
+      "/sli/Comunes/GetReporte_ImpresionRFQ?po_header=1494422",
+      "/sli/Comunes/ImpresionPliegoCargo_1_2?po_header=1494422&p_rfq=215698",
+      "/sli/Comunes/ImpresionPliegoCargo_3_4?p_rfq=215698",
+      "/sli/Comunes/GetPliegoUnico",
+      "/sli/Comunes/ImpresionIntruccionesGenerales?po_header=1494422&p_rfq=215698",
+      "/sli/Comunes/ImpresionInformacionAdicional?po_lineid=4087118",
+    ],
+  );
+  assert.ok(docs.every((x) => x.nombre.endsWith(".pdf")));
+});
+
+test("esPdf: el SLI responde una imagen cuando el documento no existe", () => {
+  assert.equal(esPdf(new TextEncoder().encode("%PDF-1.7 ...")), true);
+  assert.equal(esPdf(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d])), false);
+  assert.equal(esPdf(new Uint8Array()), false);
 });

@@ -1,6 +1,6 @@
 import "server-only";
 import { fetch as undiciFetch, Agent } from "undici";
-import { SLI_BASE, esBloqueoWaf, parseDetalle, parseResultados, tokenDe, type DetalleAcp, type ItemAcp } from "./sli-core";
+import { SLI_BASE, documentosAcp, esBloqueoWaf, esPdf, parseDetalle, parseResultados, tokenDe, type DetalleAcp, type ItemAcp } from "./sli-core";
 
 // Cliente del SLI del Canal de Panamá. No hay API: se navega como un navegador
 // (la búsqueda vive en la sesión ASP.NET), con cookies propias y los headers
@@ -50,6 +50,28 @@ class Sesion {
       ...(this.cookies.size ? { Cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ") } : {}),
       ...extra,
     };
+  }
+
+  /** Pide un archivo dentro de la sesión (los pliegos no responden fuera de ella). */
+  async archivo(ruta: string): Promise<Uint8Array> {
+    let url = new URL(ruta, base()).toString();
+    for (let salto = 0; salto < 6; salto++) {
+      const r = await undiciFetch(url, {
+        headers: this.headers({ Accept: "application/pdf,*/*;q=0.8", "Sec-Fetch-Dest": "iframe" }),
+        redirect: "manual",
+        dispatcher: agente,
+        signal: AbortSignal.timeout(60_000),
+      });
+      this.guardarCookies(r.headers as unknown as Headers);
+      const destino = r.headers.get("location");
+      if (r.status >= 300 && r.status < 400 && destino) {
+        url = new URL(destino, url).toString();
+        continue;
+      }
+      if (r.status === 403) throw new AcpBloqueado();
+      return new Uint8Array(await r.arrayBuffer());
+    }
+    throw new Error("El SLI del Canal redirigió demasiadas veces");
   }
 
   /** Pide una página siguiendo las redirecciones a mano (para no perder cookies en el camino). */
@@ -157,6 +179,36 @@ export async function detalleAcp(s: Sesion | null, ruta: string): Promise<Detall
   if (!s) await sesion.pedir("/sli/LicitacionesBusqueda/Welcome");
   await dormir(PAUSA_MS);
   return parseDetalle(await sesion.pedir(ruta));
+}
+
+/**
+ * Baja los documentos de una licitación: abre la sesión, entra al detalle (eso
+ * deja la licitación "abierta" en la sesión, como en el navegador) y pide cada
+ * documento. Lo que no es PDF se reporta como omitido: el SLI responde con una
+ * imagen cuando ese documento no existe para la licitación.
+ */
+export async function bajarDocumentosAcp(ruta: string, numero: string, headerId: string): Promise<{
+  archivos: { nombre: string; bytes: Uint8Array }[];
+  omitidos: string[];
+}> {
+  const s = new Sesion();
+  await s.pedir("/sli/LicitacionesBusqueda/Welcome");
+  await dormir(PAUSA_MS);
+  const detalle = parseDetalle(await s.pedir(ruta));
+  const archivos: { nombre: string; bytes: Uint8Array }[] = [];
+  const omitidos: string[] = [];
+  for (const d of documentosAcp(numero, headerId, detalle.lineas)) {
+    await dormir(PAUSA_MS);
+    try {
+      const bytes = await s.archivo(d.ruta);
+      if (esPdf(bytes)) archivos.push({ nombre: d.nombre, bytes });
+      else omitidos.push(d.nombre);
+    } catch (e) {
+      if (e instanceof AcpBloqueado) throw e;
+      omitidos.push(d.nombre);
+    }
+  }
+  return { archivos, omitidos };
 }
 
 export type { Sesion };
