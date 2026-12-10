@@ -413,13 +413,13 @@ export function HistorialCanalCard() {
       {!h && !error ? <div className="mt-2 h-10 animate-pulse rounded-lg bg-slate-100" /> : null}
       {h && n === 0 ? (
         <p className="mt-1.5 text-[11px] text-slate-400">
-          Todavía no hay licitaciones del Canal cerradas con propuestas. Se llena solo: cada noche se consultan las relevantes que cerraron.
+          Todavía no hay licitaciones del Canal de la línea de DICEC (A/A y refrigeración) cerradas con propuestas. Se llena solo: cada noche se consultan las que cierran.
         </p>
       ) : null}
       {h && n > 0 ? (
         <>
           <p className="mt-1 text-[11px] text-slate-500">
-            En {n === 1 ? "1 licitación" : `${n} licitaciones`} del Canal del rubro ya cerrada{n === 1 ? "" : "s"}. &ldquo;Más baja&rdquo; = veces que tuvo la propuesta más barata.
+            En {n === 1 ? "1 licitación" : `${n} licitaciones`} del Canal de A/A y refrigeración ya cerrada{n === 1 ? "" : "s"}. &ldquo;Más baja&rdquo; = veces que tuvo la propuesta más barata.
           </p>
           <div className="mt-2 overflow-x-auto rounded-lg ring-1 ring-slate-100">
             <table className="w-full text-xs">

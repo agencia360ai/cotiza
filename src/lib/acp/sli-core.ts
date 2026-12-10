@@ -228,6 +228,19 @@ export function parseDetalle(html: string): DetalleAcp {
 /** Categorías de compra del SLI que son del rubro de Dicec por sí solas. */
 export const CATEGORIAS_DICEC = ["Refrigeration"];
 
+const RE_LINEA_DICEC =
+  /aire acondicionado|\ba\/a\b|refrigeraci|chillers?\b|enfriadoras?\b|hvac|climatizaci|\bductos?\b|(unidad(es)?|equipos?) condensadora|manejadoras? de aire|fan ?coils?|\bsplits?\b|torres? de enfriamiento|agua helada|ventilaci[oó]n mec[aá]nica/i;
+
+/**
+ * ¿Es de la línea en la que compite Dicec (A/A, refrigeración)? Más estricto
+ * que "relevante", que también marca cosas vecinas (aislamiento térmico,
+ * herramientas de la planta de agua fría) donde se presentan suplidores
+ * industriales, no competidores de Dicec.
+ */
+export function esLineaDicec(f: { titulo: string | null; categoriaDicec?: string | null; enMisLicitaciones?: boolean }): boolean {
+  return !!f.enMisLicitaciones || !!f.categoriaDicec || RE_LINEA_DICEC.test(f.titulo ?? "");
+}
+
 /**
  * El detalle del Canal en la forma que ya muestra Licitaciones (la del pliego
  * de PanamaCompra), para no tener una pantalla aparte por fuente.

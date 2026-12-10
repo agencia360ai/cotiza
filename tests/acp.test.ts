@@ -222,7 +222,29 @@ test("resumirHistorial: dos propuestas de la misma empresa en una licitación cu
   assert.equal(h.licitaciones[0].oferentes, 2, "oferentes = empresas distintas");
 });
 
-import { tocaConsultarPropuestas } from "../src/lib/acp/sli-core";
+import { esLineaDicec, tocaConsultarPropuestas } from "../src/lib/acp/sli-core";
+
+test("esLineaDicec: A/A y refrigeración sí; lo vecino que marca la IA no", () => {
+  const si = [
+    "SUMINISTRO DE UNIDADES DE AIRE ACONDICIONADO PARA EL EDIFICIO 704, BALBOA",
+    "MANTENIMIENTO DE CHILLERS DE LA PLANTA",
+    "REPARACIÓN DE SISTEMA DE REFRIGERACIÓN",
+    "LIMPIEZA DE DUCTOS DEL EDIFICIO 101",
+    "UNIDADES MANEJADORAS DE AIRE",
+    "REEMPLAZO DE A/A TIPO SPLIT",
+  ];
+  const no = [
+    "ACCESORIOS DE FIJACIÓN PARA MANTAS DE AISLAMIENTO TÉRMICO",
+    "MATERIALES PARA AISLAMIENTO TÉRMICO",
+    "COMPRA DE SUMINISTRO DE EQUIPO DE ALINEADOR LASER DE EJES PARA USO DE LA PLANTA DE AGUA FRIA Y OTROS EDIFICIOS.",
+    "TV INTERACTIVA Y SOPORTE DE TV - INI",
+    "PRODUCTOS DE LIMPIEZA",
+  ];
+  for (const t of si) assert.equal(esLineaDicec({ titulo: t }), true, t);
+  for (const t of no) assert.equal(esLineaDicec({ titulo: t }), false, t);
+  assert.equal(esLineaDicec({ titulo: "ADQUISICIÓN DE REPUESTOS", categoriaDicec: "Refrigeration" }), true, "categoría del Canal");
+  assert.equal(esLineaDicec({ titulo: "MATERIALES PARA AISLAMIENTO TÉRMICO", enMisLicitaciones: true }), true, "si Dicec participa, cuenta");
+});
 
 test("tocaConsultarPropuestas: sin propuestas sí; en Mis licitaciones sin adjudicar, cada 3 días", () => {
   const ahora = Date.parse("2026-12-20T12:00:00Z");
