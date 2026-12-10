@@ -1,6 +1,18 @@
 import "server-only";
 import { fetch as undiciFetch, Agent } from "undici";
-import { SLI_BASE, documentosAcp, esBloqueoWaf, esPdf, parseDetalle, parseResultados, tokenDe, type DetalleAcp, type ItemAcp } from "./sli-core";
+import {
+  SLI_BASE,
+  documentosAcp,
+  esBloqueoWaf,
+  esPdf,
+  parseDetalle,
+  parseObtenerACR,
+  parseResultados,
+  tokenDe,
+  type DetalleAcp,
+  type ItemAcp,
+  type ProponenteAcp,
+} from "./sli-core";
 
 // Cliente del SLI del Canal de Panamá. No hay API: se navega como un navegador
 // (la búsqueda vive en la sesión ASP.NET), con cookies propias y los headers
@@ -50,6 +62,30 @@ class Sesion {
       ...(this.cookies.size ? { Cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ") } : {}),
       ...extra,
     };
+  }
+
+  /** Un POST "ajax" de la página (como los botones del detalle), con el token anti-forgery. */
+  async ajax(ruta: string, form: URLSearchParams): Promise<string> {
+    const r = await undiciFetch(new URL(ruta, base()).toString(), {
+      method: "POST",
+      headers: this.headers({
+        Accept: "application/json, text/javascript, */*; q=0.01",
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "X-Requested-With": "XMLHttpRequest",
+        Origin: base(),
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors",
+      }),
+      body: form.toString(),
+      redirect: "manual",
+      dispatcher: agente,
+      signal: AbortSignal.timeout(30_000),
+    });
+    this.guardarCookies(r.headers as unknown as Headers);
+    const texto = await r.text();
+    if (esBloqueoWaf(texto) || r.status === 403) throw new AcpBloqueado();
+    if (r.status >= 400) throw new Error(`El SLI del Canal respondió HTTP ${r.status} en ${ruta}`);
+    return texto;
   }
 
   /** Pide un archivo dentro de la sesión (los pliegos no responden fuera de ella). */
@@ -209,6 +245,33 @@ export async function bajarDocumentosAcp(ruta: string, numero: string, headerId:
     }
   }
   return { archivos, omitidos };
+}
+
+/**
+ * Las propuestas recibidas de una licitación ya abierta: la lista exacta
+ * (ObtenerACR, el mismo pedido que hace el botón "Resumen de las propuestas
+ * recibidas") y el PDF del acta-cuadro resumen, con los precios. Antes del
+ * acto de apertura la lista viene vacía.
+ */
+export async function propuestasAcp(ruta: string, numero: string, headerId: string): Promise<{
+  estatus: string | null;
+  lista: ProponenteAcp[];
+  acta: Uint8Array | null;
+}> {
+  const s = new Sesion();
+  await s.pedir("/sli/LicitacionesBusqueda/Welcome");
+  await dormir(PAUSA_MS);
+  const html = await s.pedir(ruta);
+  const estatus = parseDetalle(html).estatus;
+  const token = tokenDe(html, "__AjaxAntiForgeryForm") ?? tokenDe(html);
+  if (!token) throw new Error("El detalle del Canal no trajo el token para consultar las propuestas");
+  const form = new URLSearchParams({ p_rfq: numero, po_header: headerId, __RequestVerificationToken: token });
+  await dormir(PAUSA_MS);
+  const lista = parseObtenerACR(await s.ajax("/sli/Comunes/ObtenerACR", form));
+  if (lista.length === 0) return { estatus, lista, acta: null };
+  await dormir(PAUSA_MS);
+  const bytes = await s.archivo(`/sli/Comunes/ImpresionActaResumen?p_rfq=${encodeURIComponent(numero)}&po_header=${encodeURIComponent(headerId)}`);
+  return { estatus, lista, acta: esPdf(bytes) ? bytes : null };
 }
 
 export type { Sesion };
