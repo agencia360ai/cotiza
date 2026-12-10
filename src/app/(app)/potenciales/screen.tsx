@@ -127,6 +127,7 @@ const CODIGO_LABEL: Record<string, string> = {
   CD: "Contratación directa",
   SB: "Subasta de bienes públicos",
   CP: "Convenio marco",
+  ACP: "Canal de Panamá",
 };
 // Fallback cuando el acto no trae código (cargas manuales, actos sin formato).
 const CODIGO_DE_MODALIDAD: Record<Modalidad, string | null> = {
@@ -137,6 +138,8 @@ const CODIGO_DE_MODALIDAD: Record<Modalidad, string | null> = {
 };
 
 function codigoModalidad(x: { acto_number: string | null; modalidad: Modalidad | null }): string | null {
+  // Las del Canal de Panamá llegan como "ACP-215013" (ver lib/acp).
+  if (/^ACP-\d+$/i.test(x.acto_number?.trim() ?? "")) return "ACP";
   const m = x.acto_number?.toUpperCase().match(RE_CODIGO_ACTO);
   if (m) return m[1];
   return x.modalidad ? CODIGO_DE_MODALIDAD[x.modalidad] : null;
@@ -2705,12 +2708,19 @@ function GovLicitacionPanel({
   const a = g.docAnalisis;
   const pct = prog && prog.total > 0 ? Math.round((prog.done / prog.total) * 100) : 0;
   const enPreparacion = STATUS_EN_PREPARACION.includes(status);
+  // Las del Canal de Panamá no vienen de PanamaCompra: los pliegos no se bajan
+  // solos al participar y las propuestas se publican en el sitio del Canal.
+  const canal = g.fuente === "canal";
+  const errTexto =
+    canal && err && /no tiene documentos|sube los documentos|baja primero/i.test(err)
+      ? "La carpeta todavía no tiene los pliegos del Canal. Ábrelos con «Abrir en el Canal», guárdalos como PDF en la carpeta de Dropbox y vuelve a intentar."
+      : err;
 
   return (
     <div className="space-y-3 rounded-xl border border-indigo-100 bg-indigo-50/30 p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs font-bold uppercase tracking-wide text-indigo-700">
-          {enPreparacion ? "Análisis y checklist del pliego" : "Licitación en PanamaCompra"}
+          {enPreparacion ? "Análisis y checklist del pliego" : canal ? "Licitación del Canal de Panamá" : "Licitación en PanamaCompra"}
         </p>
         {g.dropboxFolderUrl ? (
           <a href={g.dropboxFolderUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline">
@@ -2720,10 +2730,31 @@ function GovLicitacionPanel({
           <span className="text-[11px] text-amber-600">Crea la carpeta desde el board del gobierno.</span>
         ) : null}
       </div>
-      {err ? <p className="rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">{err}</p> : null}
+      {errTexto ? <p className="rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">{errTexto}</p> : null}
 
       {enPreparacion ? (
         <>
+      {canal ? (
+        <div className="rounded-lg bg-white p-2.5 ring-1 ring-inset ring-sky-100">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Pliegos del Canal</span>
+            {g.url ? (
+              <a
+                href={g.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700"
+              >
+                <ExternalLink className="size-3" /> Abrir en el Canal
+              </a>
+            ) : null}
+          </div>
+          <p className="mt-1.5 text-[11px] text-slate-500">
+            El Canal publica el pliego en su sitio: Pliego de cargos (Parte 1 y 2, Parte 3 y 4) y el texto completo de cláusulas.
+            Guárdalos como PDF en la carpeta de Dropbox; con eso funcionan el análisis y el checklist de abajo.
+          </p>
+        </div>
+      ) : null}
       {/* Análisis IA */}
       <div className="rounded-lg bg-white p-2.5 ring-1 ring-inset ring-slate-100">
         <div className="flex items-center justify-between gap-2">
@@ -2807,7 +2838,26 @@ function GovLicitacionPanel({
       ) : null}
 
       {/* Check status: competidores + resultado automático (tras el acto). */}
-      <CompetidoresCard govId={g.govId} initial={g.competidores} onAuto={onAuto} />
+      {canal ? (
+        <div className="rounded-lg bg-white p-2.5 ring-1 ring-inset ring-slate-100">
+          <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Competidores · propuestas recibidas</span>
+          <p className="mt-1.5 text-[11px] text-slate-500">
+            El Canal publica el resumen de las propuestas recibidas y el acta-cuadro resumen cuando cierra el acto. Se consultan en su
+            sitio{g.url ? (
+              <>
+                {" "}
+                —{" "}
+                <a href={g.url} target="_blank" rel="noopener noreferrer" className="font-semibold text-blue-600 hover:underline">
+                  ver la licitación
+                </a>
+              </>
+            ) : null}
+            .
+          </p>
+        </div>
+      ) : (
+        <CompetidoresCard govId={g.govId} initial={g.competidores} onAuto={onAuto} />
+      )}
     </div>
   );
 }
