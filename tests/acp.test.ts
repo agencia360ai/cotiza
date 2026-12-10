@@ -204,6 +204,24 @@ test("resumirHistorial: últimas licitaciones, la más baja y los competidores f
   assert.ok(!h.frecuentes.some((x) => /dicec/i.test(x.nombre)), "Dicec no se lista como competidor");
 });
 
+test("resumirHistorial: dos propuestas de la misma empresa en una licitación cuentan una vez", () => {
+  const h = resumirHistorial([
+    {
+      numero: "ACP-215676",
+      titulo: "REPUESTOS",
+      cierre: "2026-12-10T16:00:00.000Z",
+      proponentes: [
+        { nombre: "LEBA INDUSTRIAL SUPPLIER INC.", monto: 11800, extra: null },
+        { nombre: "LEBA INDUSTRIAL SUPPLIER INC.", monto: 10240, extra: null },
+        { nombre: "JT INDUSTRIAL SUPPLY, S.A.", monto: 3459.08, extra: null },
+      ],
+    },
+  ]);
+  const leba = h.frecuentes.find((x) => /leba/i.test(x.nombre))!;
+  assert.deepEqual({ veces: leba.veces, min: leba.montoMin, max: leba.montoMax }, { veces: 1, min: 10240, max: 11800 });
+  assert.equal(h.licitaciones[0].oferentes, 2, "oferentes = empresas distintas");
+});
+
 import { tocaConsultarPropuestas } from "../src/lib/acp/sli-core";
 
 test("tocaConsultarPropuestas: sin propuestas sí; en Mis licitaciones sin adjudicar, cada 3 días", () => {
