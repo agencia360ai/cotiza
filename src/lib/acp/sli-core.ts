@@ -1,0 +1,243 @@
+// Lectura del Sistema de Licitaciones por Internet (SLI) del Canal de Panamá.
+//
+// El SLI no tiene API: la lista y el detalle vienen en el HTML (ASP.NET MVC,
+// la búsqueda queda guardada en la sesión). Esto lee ese HTML sin red, para
+// poder probarlo con las páginas tal como llegan. Los enlaces pueden venir en
+// `href` o en `orig_href` (el JS del sitio mueve uno al otro), y el "Ver
+// detalle" en un `onclick="location.href='…'"`: se aceptan los tres.
+
+export const SLI_BASE = "https://apps.pancanal.com";
+
+export type ItemAcp = {
+  numero: string;
+  titulo: string;
+  tipo: string | null; // "Licitación Pública", "Licitación Negociada Precio Mas Bajo"…
+  agente: string | null;
+  publicada: string | null; // ISO
+  revisada: string | null; // ISO
+  cierre: string | null; // ISO
+  unidad: string | null;
+  enmienda: string | null;
+  detalle: string; // ruta relativa a SLI_BASE: /sli/LicitacionesBusqueda/RedirectLicitaciones?HeaderId=…
+  headerId: string | null;
+};
+
+export type LineaAcp = { linea: number; descripcion: string; unidad: string | null; cantidad: number | null; categoria: string | null };
+
+export type DetalleAcp = {
+  numero: string | null;
+  tipo: string | null;
+  descripcion: string | null;
+  estatus: string | null;
+  publicada: string | null;
+  cierre: string | null;
+  enmienda: string | null;
+  agente: string | null;
+  correo: string | null;
+  telefono: string | null;
+  unidad: string | null;
+  lugarEntrega: string | null;
+  terminosEntrega: string | null;
+  terminosPago: string | null;
+  lineas: LineaAcp[];
+};
+
+// ── Texto ───────────────────────────────────────────────────────────────────
+
+const ENTIDADES: Record<string, string> = { amp: "&", nbsp: " ", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'" };
+
+export function decodificar(s: string): string {
+  return s
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (m, e: string) => {
+      const k = e.toLowerCase();
+      if (ENTIDADES[k] !== undefined) return ENTIDADES[k];
+      if (k.startsWith("#x")) return String.fromCodePoint(parseInt(k.slice(2), 16));
+      if (k.startsWith("#")) return String.fromCodePoint(parseInt(k.slice(1), 10));
+      return m;
+    });
+}
+
+/** El texto visible de un pedazo de HTML, en una línea. */
+export function textoDe(html: string): string {
+  return decodificar(html.replace(/<[^>]+>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const nulo = (s: string | null | undefined) => (s && s.trim() ? s.trim() : null);
+const escapar = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * El valor de una fila "etiqueta → valor" del SLI: la etiqueta va en un
+ * `<p class="sub-title">` (a veces envuelta en un enlace) y el valor en el
+ * `div` que sigue.
+ */
+export function valorDe(html: string, etiqueta: string | RegExp): string | null {
+  const et = typeof etiqueta === "string" ? escapar(etiqueta) : etiqueta.source;
+  const re = new RegExp(
+    `<p class="sub-title">(?:\\s*<[^>]+>)*\\s*${et}\\s*(?:<[^>]+>\\s*)*</p>(?:\\s*<p>\\s*</p>)?\\s*</div>\\s*<div[^>]*>([\\s\\S]*?)</div>`,
+    "i",
+  );
+  const m = html.match(re);
+  return m ? nulo(textoDe(m[1])) : null;
+}
+
+// ── Fechas ──────────────────────────────────────────────────────────────────
+
+const MESES: Record<string, number> = {
+  ene: 1, feb: 2, mar: 3, abr: 4, may: 5, jun: 6, jul: 7, ago: 8, sep: 9, set: 9, oct: 10, nov: 11, dic: 12,
+  jan: 1, apr: 4, aug: 8, dec: 12,
+};
+
+/** "10-dic-2026 09:00 AM" (hora de Panamá) → ISO UTC. null si no se entiende. */
+export function fechaAcp(s: string | null | undefined): string | null {
+  if (!s) return null;
+  const m = decodificar(s).replace(/\s+/g, " ").trim().match(/^(\d{1,2})-([a-zA-Zé]{3})[a-zA-Z.]*-(\d{4})(?: (\d{1,2}):(\d{2})(?: ?([AaPp])\.? ?[Mm]\.?)?)?/);
+  if (!m) return null;
+  const mes = MESES[m[2].toLowerCase()];
+  if (!mes) return null;
+  let h = m[4] ? Number(m[4]) : 0;
+  const min = m[5] ? Number(m[5]) : 0;
+  if (m[6]) {
+    const pm = m[6].toLowerCase() === "p";
+    if (h === 12) h = pm ? 12 : 0;
+    else if (pm) h += 12;
+  }
+  // Panamá es UTC−5 todo el año (sin horario de verano).
+  const d = new Date(Date.UTC(Number(m[3]), mes - 1, Number(m[1]), h + 5, min));
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+// ── Formularios ─────────────────────────────────────────────────────────────
+
+/** El __RequestVerificationToken de un formulario por su id (o el primero que haya). */
+export function tokenDe(html: string, formId?: string): string | null {
+  let zona = html;
+  if (formId) {
+    const i = html.search(new RegExp(`<form[^>]*id="${escapar(formId)}"`, "i"));
+    if (i >= 0) zona = html.slice(i, html.indexOf("</form>", i) + 7 || undefined);
+  }
+  const m = zona.match(/name="__RequestVerificationToken"[^>]*value="([^"]+)"/i) ?? zona.match(/value="([^"]+)"[^>]*name="__RequestVerificationToken"/i);
+  return m ? m[1] : null;
+}
+
+/** ¿El firewall del Canal devolvió su página de bloqueo en vez del SLI? */
+export const esBloqueoWaf = (html: string) => /ACP-WAF|Web Application Firewall|This transfer is blocked/i.test(html);
+
+// ── Resultados ──────────────────────────────────────────────────────────────
+
+const RE_DETALLE = /(?:orig_href|href)="(\/sli\/LicitacionesBusqueda\/RedirectLicitaciones\?[^"]+)"/i;
+const RE_ANCLA = /<a\b[^>]*id="link_BiddingNumber"[^>]*>/gi;
+
+/**
+ * Las licitaciones de una página de resultados y el número de la siguiente.
+ * `estatus` es lo que dice el encabezado ("ABIERTAS"); null si la página no es
+ * de resultados (la sesión se perdió y el SLI mandó la bienvenida).
+ */
+export function parseResultados(html: string): { estatus: string | null; items: ItemAcp[]; siguiente: number | null } {
+  const enc = html.match(/Licitaciones con estatus:\s*([^<]+)</i);
+  const anclas = [...html.matchAll(RE_ANCLA)].map((m) => m.index ?? 0);
+  const items: ItemAcp[] = [];
+  anclas.forEach((ini, k) => {
+    const fin = k + 1 < anclas.length ? anclas[k + 1] : html.length;
+    const desde = html.slice(ini, fin);
+    const href = desde.match(RE_DETALLE)?.[1];
+    if (!href) return;
+    const ruta = decodificar(href);
+    const params = new URLSearchParams(ruta.split("?")[1] ?? "");
+    const numero = desde.match(/id="link_BiddingNumber"[^>]*>\s*([^<\s]+)\s*</i)?.[1] ?? params.get("NumeroLicitacion");
+    if (!numero) return;
+    const titulo = desde.match(/<p class="title">\s*<strong>([\s\S]*?)<\/strong>/i)?.[1];
+    items.push({
+      numero: numero.trim(),
+      titulo: titulo ? textoDe(titulo) : "",
+      tipo: nulo(textoDe(desde.match(/<span class="pull-right"[^>]*>([\s\S]*?)<\/span>/i)?.[1] ?? "")),
+      agente: valorDe(desde, "Agente de compras"),
+      publicada: fechaAcp(valorDe(desde, "Fecha de publicación")),
+      revisada: fechaAcp(valorDe(desde, "Última revisión")),
+      cierre: fechaAcp(valorDe(desde, "Fecha y hora de cierre")),
+      unidad: valorDe(desde, "Unidad de compras"),
+      enmienda: valorDe(desde, "# Enmienda"),
+      detalle: ruta,
+      headerId: params.get("HeaderId"),
+    });
+  });
+  const sig = html.match(/PagedList-skipToNext[\s\S]{0,200}?(?:orig_href|href)="[^"]*[?&]pagina=(\d+)"/i)
+    ?? html.match(/rel="next"[^>]*(?:orig_href|href)="[^"]*[?&]pagina=(\d+)"/i)
+    ?? html.match(/(?:orig_href|href)="[^"]*[?&]pagina=(\d+)"[^>]*rel="next"/i);
+  return { estatus: enc ? textoDe(enc[1]) : null, items, siguiente: sig ? Number(sig[1]) : null };
+}
+
+// ── Detalle ─────────────────────────────────────────────────────────────────
+
+export function parseDetalle(html: string): DetalleAcp {
+  const numero = html.match(/Licitaci[oó]n No\.(?:&nbsp;|\s)*([0-9A-Za-z-]+)/i)?.[1] ?? null;
+  const tipo = html.match(/<h6 class="pull-right"[^>]*>\s*<strong[^>]*>([\s\S]*?)<\/strong>/i)?.[1];
+  const correo =
+    html.match(/(?:orig_href|href)="mailto:([^"?]+)/i)?.[1] ?? valorDe(html, "Correo electrónico");
+
+  const lineas: LineaAcp[] = [];
+  const RE_LINEA = /<div class="col-lg-1 col-md-1 col-sm-1 col-xs-2 text-right">\s*(\d+)\s*<\/div>/gi;
+  const marcas = [...html.matchAll(RE_LINEA)];
+  marcas.forEach((m, k) => {
+    const ini = m.index ?? 0;
+    const fin = k + 1 < marcas.length ? (marcas[k + 1].index ?? html.length) : html.length;
+    const bloque = html.slice(ini, fin);
+    const desc =
+      bloque.match(/data-linedesc="([^"]*)"/i)?.[1] ??
+      bloque.match(/<div class="col-lg-12 col-md-12 col-sm-12 col-xs-12">\s*([^<]+?)\s*<\/div>/i)?.[1] ??
+      "";
+    const cantidad = bloque.match(/<div class="col-lg-1 col-md-2 col-sm-2 col-xs-2 text-right">\s*([\d.,]+)\s*</i)?.[1];
+    lineas.push({
+      linea: Number(m[1]),
+      descripcion: textoDe(desc),
+      unidad: nulo(textoDe(bloque.match(/<div class="col-lg-2 col-md-2 col-sm-2 col-xs-2">([\s\S]*?)<\/div>/i)?.[1] ?? "")),
+      cantidad: cantidad ? Number(cantidad.replace(/,/g, "")) : null,
+      categoria: nulo(textoDe(bloque.match(/<div class="col-lg-3 col-md-2 col-sm-2 hidden-xs"[^>]*>([\s\S]*?)<\/div>/i)?.[1] ?? "")),
+    });
+  });
+
+  return {
+    numero,
+    tipo: tipo ? nulo(textoDe(tipo)) : null,
+    descripcion: valorDe(html, "Descripción"),
+    estatus: valorDe(html, "Estatus"),
+    publicada: fechaAcp(valorDe(html, "Fecha de publicación")),
+    cierre: fechaAcp(valorDe(html, "Fecha y hora de cierre")),
+    enmienda: valorDe(html, "Enmienda"),
+    agente: valorDe(html, "Agente de compras"),
+    correo: correo ? correo.trim().toLowerCase() : null,
+    telefono: valorDe(html, "Teléfono"),
+    unidad: valorDe(html, "Unidad de compras"),
+    lugarEntrega: valorDe(html, /Lugar de entrega[^<]*/),
+    terminosEntrega: valorDe(html, "Términos de entrega"),
+    terminosPago: valorDe(html, "Términos de pago"),
+    lineas,
+  };
+}
+
+/** Categorías de compra del SLI que son del rubro de Dicec por sí solas. */
+export const CATEGORIAS_DICEC = ["Refrigeration"];
+
+/**
+ * El detalle del Canal en la forma que ya muestra Licitaciones (la del pliego
+ * de PanamaCompra), para no tener una pantalla aparte por fuente.
+ */
+export function detalleParaLicitaciones(d: DetalleAcp, at: string) {
+  return {
+    objeto: d.descripcion,
+    descripcion: d.lineas.length ? d.lineas.map((l) => `${l.linea}. ${l.descripcion}${l.categoria ? ` (${l.categoria})` : ""}`).join("\n") : null,
+    modalidadAdjudicacion: d.tipo,
+    formaEntrega: d.terminosEntrega,
+    formaPago: d.terminosPago,
+    provinciaEntrega: d.lugarEntrega,
+    fechaPublicacion: d.publicada,
+    contacto: { nombre: d.agente, cargo: d.agente ? "Agente de compras" : null, telefono: d.telefono, correo: d.correo },
+    entidad: { dependencia: "Autoridad del Canal de Panamá", unidadCompra: d.unidad, provincia: null, direccion: d.lugarEntrega },
+    items: d.lineas.map((l) => ({ descripcion: l.descripcion, cantidad: l.cantidad, unidad: l.unidad, precioRef: null })),
+    at,
+  };
+}
+
+/** El número con el que se guarda en Licitaciones: no choca con los de PanamaCompra. */
+export const numeroLicitaciones = (numero: string) => `ACP-${numero}`;

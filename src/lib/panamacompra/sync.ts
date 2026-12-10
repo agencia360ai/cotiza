@@ -172,42 +172,7 @@ export async function syncGovTenders(
     //    keywords es gratis (regex) y resuelve las inequívocas al instante;
     //    solo lo ambiguo va a la IA (con presupuesto de tiempo). Límite alto
     //    para drenar el backlog de abiertas en pocas corridas.
-    let relevantes = 0;
-    const { data: pend } = (await db
-      .from("gov_tenders")
-      .select("id, titulo")
-      .eq("org_id", orgId)
-      .is("relevante", null)
-      .or(`fecha_cierre.is.null,fecha_cierre.gte.${nowIso}`)
-      .order("fecha_cierre", { ascending: true, nullsFirst: false })
-      .limit(1200)) as { data: { id: string; titulo: string | null }[] | null };
-    const pending = pend ?? [];
-    if (pending.length > 0) {
-      const updates: { id: string; relevante: boolean; motivo: string | null }[] = [];
-      const paraIA: { i: number; titulo: string }[] = [];
-      pending.forEach((p, i) => {
-        const kws = matchKeywords(p.titulo);
-        // Keyword fuerte + contexto vehicular (A/A de auto/flota) → no auto-marcar;
-        // la IA distingue el A/A automotriz del HVAC de edificios.
-        if (kws.strong.length > 0 && !esVehicular(p.titulo)) {
-          updates.push({ id: p.id, relevante: true, motivo: kws.strong.slice(0, 3).join(", ") });
-        } else if (p.titulo) paraIA.push({ i, titulo: p.titulo });
-        else updates.push({ id: p.id, relevante: false, motivo: null });
-      });
-      const ai = vencido() ? new Map<number, { relevante: boolean; motivo: string | null }>() : await classifyWithAI(paraIA, deadline);
-      for (const { i } of paraIA) {
-        const v = ai.get(i);
-        if (v) updates.push({ id: pending[i].id, relevante: v.relevante, motivo: v.motivo });
-      }
-      for (let i = 0; i < updates.length; i += 20) {
-        await Promise.all(
-          updates.slice(i, i + 20).map((u) =>
-            db.from("gov_tenders").update({ relevante: u.relevante, relevancia_motivo: u.motivo }).eq("id", u.id).eq("org_id", orgId),
-          ),
-        );
-      }
-      relevantes = updates.filter((u) => u.relevante).length;
-    }
+    const relevantes = await clasificarPendientes(db, orgId, nowIso, vencido, deadline);
 
     // 4) Montos: backfill de precio_ref para TODO lo abierto sin precio (no solo
     //    los nuevos). Relevantes y cierres próximos primero. Primero se intenta
@@ -300,4 +265,51 @@ export async function syncGovTenders(
   } catch (e) {
     return { error: e instanceof Error ? e.message : "Error consultando PanamaCompra" };
   }
+}
+
+/**
+ * Clasifica lo que no tiene relevancia todavía (keywords fuertes directo; el
+ * resto, la IA). SOLO ABIERTAS: clasificar cerradas es tirar presupuesto (no se
+ * pueden licitar) y peor: al ordenar por cierre ascendente, las cientos de ya
+ * cerradas se comían el límite ANTES de llegar a las vivas. Vale para todas las
+ * fuentes (PanamaCompra y Canal de Panamá): mira el título, no de dónde vino.
+ */
+export async function clasificarPendientes(db: Db, orgId: string, nowIso: string, vencido: () => boolean, deadline: number): Promise<number> {
+  let relevantes = 0;
+  const { data: pend } = (await db
+    .from("gov_tenders")
+    .select("id, titulo")
+    .eq("org_id", orgId)
+    .is("relevante", null)
+    .or(`fecha_cierre.is.null,fecha_cierre.gte.${nowIso}`)
+    .order("fecha_cierre", { ascending: true, nullsFirst: false })
+    .limit(1200)) as { data: { id: string; titulo: string | null }[] | null };
+  const pending = pend ?? [];
+  if (pending.length > 0) {
+    const updates: { id: string; relevante: boolean; motivo: string | null }[] = [];
+    const paraIA: { i: number; titulo: string }[] = [];
+    pending.forEach((p, i) => {
+      const kws = matchKeywords(p.titulo);
+      // Keyword fuerte + contexto vehicular (A/A de auto/flota) → no auto-marcar;
+      // la IA distingue el A/A automotriz del HVAC de edificios.
+      if (kws.strong.length > 0 && !esVehicular(p.titulo)) {
+        updates.push({ id: p.id, relevante: true, motivo: kws.strong.slice(0, 3).join(", ") });
+      } else if (p.titulo) paraIA.push({ i, titulo: p.titulo });
+      else updates.push({ id: p.id, relevante: false, motivo: null });
+    });
+    const ai = vencido() ? new Map<number, { relevante: boolean; motivo: string | null }>() : await classifyWithAI(paraIA, deadline);
+    for (const { i } of paraIA) {
+      const v = ai.get(i);
+      if (v) updates.push({ id: pending[i].id, relevante: v.relevante, motivo: v.motivo });
+    }
+    for (let i = 0; i < updates.length; i += 20) {
+      await Promise.all(
+        updates.slice(i, i + 20).map((u) =>
+          db.from("gov_tenders").update({ relevante: u.relevante, relevancia_motivo: u.motivo }).eq("id", u.id).eq("org_id", orgId),
+        ),
+      );
+    }
+    relevantes = updates.filter((u) => u.relevante).length;
+  }
+  return relevantes;
 }

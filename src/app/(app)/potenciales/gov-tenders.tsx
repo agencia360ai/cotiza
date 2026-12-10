@@ -39,6 +39,7 @@ import { SortTh, toggleSort, compareVals, type SortState } from "@/components/ui
 import {
   listGovTenders,
   refreshGovTenders,
+  refreshAcpTenders,
   followGovTender,
   enrichGovTender,
   createGovTenderFolder,
@@ -70,13 +71,18 @@ const TIPO_LABEL: Record<string, string> = {
   compra_menor_50k: "CM 10–50k",
   compra_menor_10k: "CM ≤10k",
   programada: "Programada",
+  canal_panama: "Canal de Panamá",
 };
 const TIPO_SHORT: Record<string, string> = {
   licitacion_publica: "LP",
   compra_menor_50k: "CM 10–50k",
   compra_menor_10k: "CM ≤10k",
   programada: "Prog.",
+  canal_panama: "Canal",
 };
+// Las del Canal de Panamá vienen del SLI, no de PanamaCompra: no tienen
+// documentos ni propuestas que bajar de PanamaCompra.
+const esCanal = (r: { tipo: string | null }) => r.tipo === "canal_panama";
 
 // Cuando el gobierno no publica precio de referencia, el tipo de proceso
 // al menos acota el monto — mejor que no mostrar nada.
@@ -120,7 +126,7 @@ function estaAbierta(r: GovTenderRow): boolean {
 // Ordenamiento por columnas. El score no vive en la fila (lo calcula el tamiz),
 // así que se pasa aparte. Las cerradas se mantienen siempre al final vía `rank`.
 type GovSortKey = "score" | "titulo" | "tipo" | "cierre" | "precio";
-const TIPO_ORDEN: Record<string, number> = { licitacion_publica: 0, compra_menor_50k: 1, compra_menor_10k: 2, programada: 3 };
+const TIPO_ORDEN: Record<string, number> = { licitacion_publica: 0, compra_menor_50k: 1, compra_menor_10k: 2, programada: 3, canal_panama: 4 };
 
 function govSortValue(r: GovTenderRow, key: GovSortKey, score: number): string | number | null {
   switch (key) {
@@ -269,8 +275,8 @@ function ParticiparUnificado({
   // Estado de cada paso derivado de la data persistida (fuente de verdad).
   const done: Record<PartPaso, boolean> = {
     carpeta: !!r.dropbox_folder_path,
-    docs: !!r.doc_analisis,
-    checklist: !!r.docs_someter,
+    docs: !!r.doc_analisis || esCanal(r),
+    checklist: !!r.docs_someter || esCanal(r),
     migrar: !!r.converted_tender_id,
     listo: !!r.converted_tender_id,
   };
@@ -572,7 +578,7 @@ function DetallePliego({
   onVerMisLicitaciones: () => void;
 }) {
   const d = r.detalle;
-  const competidores = <CompetidoresCard govId={r.id} initial={r.competidores} />;
+  const competidores = esCanal(r) ? null : <CompetidoresCard govId={r.id} initial={r.competidores} />;
   // Título COMPLETO al expandir (en la fila va recortado a 2 líneas).
   const encabezado = (
     <div className="rounded-xl border border-slate-100 bg-white p-3.5">
@@ -899,7 +905,7 @@ function TenderTr({
                 rel="noopener noreferrer"
                 onClick={(e) => e.stopPropagation()}
                 className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
-                title="Ver en PanamaCompra"
+                title={esCanal(r) ? "Ver en el sitio del Canal de Panamá" : "Ver en PanamaCompra"}
               >
                 <ExternalLink className="size-4" />
               </a>
@@ -1014,10 +1020,16 @@ export function GovTendersBoard({
     setError(null);
     setLastRefresh(null);
     setScanPct(2);
-    setScanMsg("Escaneando PanamaCompra…");
+    setScanMsg("Leyendo el Canal de Panamá…");
     let ultima: Awaited<ReturnType<typeof refreshGovTenders>> | null = null;
+    let canal: string | null = null;
     let cortada = false;
     try {
+      // El Canal primero y una sola vez: son unas pocas páginas. Si falla (su
+      // firewall a veces bloquea un rato), PanamaCompra sigue igual.
+      const a = await refreshAcpTenders().catch((e: unknown) => ({ error: e instanceof Error ? e.message : "se cortó" }));
+      canal = "error" in a ? `Canal de Panamá: ${a.error}` : `Canal de Panamá: ${a.data.total} abiertas, ${a.data.nuevos} nuevas`;
+      setScanMsg("Escaneando PanamaCompra…");
       for (let pasada = 1; pasada <= 8; pasada++) {
         const r = await refreshGovTenders(true);
         ultima = r;
@@ -1059,8 +1071,11 @@ export function GovTendersBoard({
         setLastRefresh(
           `${d.nuevos} nuevos · ${d.relevantes} relevantes clasificados` +
             (d.conPrecio > 0 ? ` · ${d.conPrecio} montos traídos` : "") +
-            (d.truncados.length === 0 ? " · escaneo completo ✓" : ""),
+            (d.truncados.length === 0 ? " · escaneo completo ✓" : "") +
+            (canal ? ` · ${canal}` : ""),
         );
+      } else if (canal) {
+        setLastRefresh(canal);
       }
       setRefreshing(false);
       // Dejar la barra llena un momento antes de esconderla.
@@ -1083,8 +1098,10 @@ export function GovTendersBoard({
     // Snapshot inicial para decidir qué saltar (reanudar).
     const ini = rows.find((r) => r.id === id);
     let folderPath = ini?.dropbox_folder_path ?? null;
-    const yaAnalisis = !!ini?.doc_analisis;
-    const yaChecklist = !!ini?.docs_someter;
+    // Del Canal no hay documentos que bajar de PanamaCompra: se salta ese paso.
+    const canal = !!ini && esCanal(ini);
+    const yaAnalisis = !!ini?.doc_analisis || canal;
+    const yaChecklist = !!ini?.docs_someter || canal;
     const yaMigrado = !!ini?.converted_tender_id;
     setP({ corriendo: true, error: null, paso: "carpeta", sub: "", pct: 3 });
     const msg = (e: unknown) => (e instanceof Error ? e.message : "error");
@@ -1289,7 +1306,7 @@ export function GovTendersBoard({
           <div className="flex items-center gap-2">
             <Landmark className="size-4 text-indigo-600" />
             <div>
-              <h3 className="text-sm font-semibold text-slate-900">Licitaciones públicas vigentes · PanamaCompra</h3>
+              <h3 className="text-sm font-semibold text-slate-900">Licitaciones públicas vigentes · PanamaCompra y Canal de Panamá</h3>
               {syncedAt ? <p className="text-[11px] text-slate-400">Actualizado {relTime(syncedAt)} · sync automático diario</p> : null}
             </div>
           </div>
@@ -1306,7 +1323,7 @@ export function GovTendersBoard({
                 ? "border border-slate-200 text-slate-600 hover:bg-slate-50"
                 : "bg-indigo-600 text-white shadow-sm hover:bg-indigo-700",
             )}
-            title="Escanea PanamaCompra hasta traer todas las páginas. Corre solo a diario; este botón lo dispara a mano."
+            title="Trae las abiertas del Canal de Panamá y escanea PanamaCompra hasta traer todas las páginas. Corre solo a diario; este botón lo dispara a mano."
           >
             {refreshing ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
             {refreshing ? "Escaneando…" : actualizadoHoy ? "Actualizar" : "Actualizar ahora"}
