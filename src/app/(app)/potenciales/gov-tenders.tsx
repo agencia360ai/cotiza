@@ -419,7 +419,7 @@ export function HistorialCanalCard() {
       {h && n > 0 ? (
         <>
           <p className="mt-1 text-[11px] text-slate-500">
-            En {n} licitación{n === 1 ? "" : "es"} del Canal del rubro ya cerrada{n === 1 ? "" : "s"}. &ldquo;Más baja&rdquo; = veces que tuvo la propuesta más barata.
+            En {n === 1 ? "1 licitación" : `${n} licitaciones`} del Canal del rubro ya cerrada{n === 1 ? "" : "s"}. &ldquo;Más baja&rdquo; = veces que tuvo la propuesta más barata.
           </p>
           <div className="mt-2 overflow-x-auto rounded-lg ring-1 ring-slate-100">
             <table className="w-full text-xs">

@@ -399,23 +399,31 @@ export function resumirHistorial(cerradas: CerradaConPropuestas[], propia: RegEx
   const licitaciones = orden.map((c) => {
     const conMonto = c.proponentes.filter((p) => typeof p.monto === "number" && p.monto > 0) as { nombre: string; monto: number; extra: string | null }[];
     const menor = conMonto.length ? conMonto.reduce((m, p) => (p.monto < m.monto ? p : m)) : null;
+    // Una empresa puede presentar varias propuestas en la misma licitación:
+    // cuenta una vez por licitación.
+    const enEsta = new Set<string>();
+    const adjudicadasEnEsta = new Set<string>();
     for (const p of c.proponentes) {
       const k = clave(p.nombre);
       const f = porEmpresa.get(k) ?? { nombre: p.nombre, veces: 0, montoMin: null, montoMax: null, masBaja: 0, adjudicadas: 0 };
-      f.veces++;
+      if (!enEsta.has(k)) f.veces++;
+      enEsta.add(k);
       if (typeof p.monto === "number" && p.monto > 0) {
         f.montoMin = f.montoMin === null ? p.monto : Math.min(f.montoMin, p.monto);
         f.montoMax = f.montoMax === null ? p.monto : Math.max(f.montoMax, p.monto);
       }
       if (menor && p === menor) f.masBaja++;
-      if (p.extra === "Adjudicado") f.adjudicadas++;
+      if (p.extra === "Adjudicado" && !adjudicadasEnEsta.has(k)) {
+        f.adjudicadas++;
+        adjudicadasEnEsta.add(k);
+      }
       porEmpresa.set(k, f);
     }
     return {
       numero: c.numero,
       titulo: c.titulo,
       cierre: c.cierre,
-      oferentes: c.proponentes.length,
+      oferentes: enEsta.size,
       menor: menor ? { nombre: menor.nombre, monto: menor.monto } : null,
       adjudicada: c.proponentes.find((p) => p.extra === "Adjudicado")?.nombre ?? null,
       dicec: c.proponentes.find((p) => propia.test(p.nombre))?.monto ?? null,
