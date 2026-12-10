@@ -41,11 +41,14 @@ export type GovForTender = {
   docAnalisis: import("@/lib/panamacompra/docs").GovDocAnalisis | null;
   docsSometer: SubmissionPlan | null;
   competidores: CompetidoresData | null;
+  /** De dónde vino: cambia qué se puede bajar y consultar (PanamaCompra o el SLI del Canal). */
+  fuente: "panamacompra" | "canal";
+  url: string | null;
 };
 const GOV_FOR_TENDER_COLSETS = [
-  "id, dropbox_folder_path, dropbox_folder_url, doc_analisis, docs_someter, competidores",
-  "id, dropbox_folder_path, dropbox_folder_url, doc_analisis, docs_someter",
-  "id, dropbox_folder_path, dropbox_folder_url",
+  "id, tipo, url, dropbox_folder_path, dropbox_folder_url, doc_analisis, docs_someter, competidores",
+  "id, tipo, url, dropbox_folder_path, dropbox_folder_url, doc_analisis, docs_someter",
+  "id, tipo, url, dropbox_folder_path, dropbox_folder_url",
 ];
 export async function getGovTenderForTender(tenderId: string): Promise<{ error: string } | { ok: true; data: GovForTender | null }> {
   const c = await ctx();
@@ -55,6 +58,8 @@ export async function getGovTenderForTender(tenderId: string): Promise<{ error: 
   type Res = {
     data: {
       id: string;
+      tipo?: string | null;
+      url?: string | null;
       dropbox_folder_path: string | null;
       dropbox_folder_url: string | null;
       doc_analisis?: unknown;
@@ -79,6 +84,8 @@ export async function getGovTenderForTender(tenderId: string): Promise<{ error: 
       docAnalisis: (res.data.doc_analisis ?? null) as GovForTender["docAnalisis"],
       docsSometer: (res.data.docs_someter ?? null) as SubmissionPlan | null,
       competidores: (res.data.competidores ?? null) as CompetidoresData | null,
+      fuente: res.data.tipo === TIPO_CANAL ? "canal" : "panamacompra",
+      url: res.data.url ?? null,
     },
   };
 }
