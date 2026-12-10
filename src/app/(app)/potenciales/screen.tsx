@@ -67,7 +67,7 @@ import { DropboxImportDialog } from "./dropbox-import";
 import { SubirPdfDialog } from "./subir-pdf";
 import { ProximoNumero } from "./proximo-numero";
 import { getProximoNumero } from "./dropbox-actions";
-import { GovTendersBoard, CompetidoresCard } from "./gov-tenders";
+import { GovTendersBoard, CompetidoresCard, HistorialCanalCard } from "./gov-tenders";
 import {
   listGovTenders,
   getGovTenderForTender,
@@ -2878,6 +2878,7 @@ function GovLicitacionPanel({
 
       {/* Check status: competidores + resultado automático (tras el acto). */}
       <CompetidoresCard govId={g.govId} initial={g.competidores} onAuto={onAuto} canal={canal} />
+      {canal ? <HistorialCanalCard /> : null}
     </div>
   );
 }

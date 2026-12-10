@@ -328,3 +328,121 @@ export function cruzarActa(lista: ProponenteAcp[], filas: FilaActa[]): { nombre:
     };
   });
 }
+
+// ── Enmiendas: qué cambió desde la última lectura ──────────────────────────
+
+export type CambioAcp = { campo: "enmienda" | "fechaCierre"; antes: string | null; despues: string | null; resumen: string };
+
+const FECHA_CORTA = new Intl.DateTimeFormat("es-PA", { timeZone: "America/Panama", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+
+/**
+ * Lo que hay que avisar de una licitación del Canal entre dos lecturas. La
+ * primera vez no hay "antes": no se avisa nada (sería ruido). Una enmienda
+ * nueva es lo que obliga a volver a leer el pliego.
+ */
+export function cambiosAcp(antes: { enmienda?: string | null; cierre?: string | null } | null, ahora: { enmienda: string | null; cierre: string | null }): CambioAcp[] {
+  if (!antes) return [];
+  const out: CambioAcp[] = [];
+  const ea = antes.enmienda ?? null;
+  const ed = ahora.enmienda ?? null;
+  if (ed && ed !== ea && Number(ed) > Number(ea ?? 0)) {
+    out.push({ campo: "enmienda", antes: ea, despues: ed, resumen: `El Canal publicó la enmienda ${ed} — revisa el pliego (ya se volvió a bajar a la carpeta)` });
+  }
+  const ca = antes.cierre ?? null;
+  const cd = ahora.cierre ?? null;
+  if (ca && cd && ca !== cd) {
+    out.push({ campo: "fechaCierre", antes: ca, despues: cd, resumen: `El Canal movió el cierre al ${FECHA_CORTA.format(new Date(cd))}` });
+  }
+  return out;
+}
+
+// ── Historial de propuestas del Canal (para cotizar las abiertas) ──────────
+
+export type CerradaConPropuestas = {
+  numero: string;
+  titulo: string | null;
+  cierre: string | null;
+  proponentes: { nombre: string; monto: number | null; extra: string | null }[];
+};
+
+export type HistorialCanal = {
+  licitaciones: {
+    numero: string;
+    titulo: string | null;
+    cierre: string | null;
+    oferentes: number;
+    menor: { nombre: string; monto: number } | null;
+    adjudicada: string | null;
+    dicec: number | null;
+  }[];
+  frecuentes: { nombre: string; veces: number; montoMin: number | null; montoMax: number | null; masBaja: number; adjudicadas: number }[];
+};
+
+const clave = (n: string) =>
+  n
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toUpperCase()
+    .replace(/[.,]/g, "")
+    .replace(/\b(S ?A|INC|S DE RL|CORP|CORPORATION)\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * Quiénes se presentan en las licitaciones del Canal del rubro y con qué
+ * montos: la última de cada una y los competidores que más aparecen. "Más
+ * baja" cuenta las veces que esa empresa tuvo la propuesta más barata.
+ */
+export function resumirHistorial(cerradas: CerradaConPropuestas[], propia: RegExp = /dicec/i): HistorialCanal {
+  const orden = [...cerradas].filter((c) => c.proponentes.length > 0).sort((a, b) => (b.cierre ?? "").localeCompare(a.cierre ?? ""));
+  const porEmpresa = new Map<string, HistorialCanal["frecuentes"][number]>();
+  const licitaciones = orden.map((c) => {
+    const conMonto = c.proponentes.filter((p) => typeof p.monto === "number" && p.monto > 0) as { nombre: string; monto: number; extra: string | null }[];
+    const menor = conMonto.length ? conMonto.reduce((m, p) => (p.monto < m.monto ? p : m)) : null;
+    for (const p of c.proponentes) {
+      const k = clave(p.nombre);
+      const f = porEmpresa.get(k) ?? { nombre: p.nombre, veces: 0, montoMin: null, montoMax: null, masBaja: 0, adjudicadas: 0 };
+      f.veces++;
+      if (typeof p.monto === "number" && p.monto > 0) {
+        f.montoMin = f.montoMin === null ? p.monto : Math.min(f.montoMin, p.monto);
+        f.montoMax = f.montoMax === null ? p.monto : Math.max(f.montoMax, p.monto);
+      }
+      if (menor && p === menor) f.masBaja++;
+      if (p.extra === "Adjudicado") f.adjudicadas++;
+      porEmpresa.set(k, f);
+    }
+    return {
+      numero: c.numero,
+      titulo: c.titulo,
+      cierre: c.cierre,
+      oferentes: c.proponentes.length,
+      menor: menor ? { nombre: menor.nombre, monto: menor.monto } : null,
+      adjudicada: c.proponentes.find((p) => p.extra === "Adjudicado")?.nombre ?? null,
+      dicec: c.proponentes.find((p) => propia.test(p.nombre))?.monto ?? null,
+    };
+  });
+  const frecuentes = [...porEmpresa.values()]
+    .filter((f) => !propia.test(f.nombre))
+    .sort((a, b) => b.veces - a.veces || b.masBaja - a.masBaja || a.nombre.localeCompare(b.nombre))
+    .slice(0, 10);
+  return { licitaciones: licitaciones.slice(0, 15), frecuentes };
+}
+
+/** Cada cuántos días se vuelve a mirar una que está en Mis licitaciones sin adjudicar. */
+export const DIAS_REVISION_COMPETIDORES = 3;
+
+/**
+ * ¿Le toca consulta automática de propuestas a una del Canal ya cerrada? Sí,
+ * si todavía no tiene; y si está en Mis licitaciones (DICEC participó) y nadie
+ * salió adjudicado, cada pocos días, hasta que se adjudique.
+ */
+export function tocaConsultarPropuestas(
+  f: { converted_tender_id: string | null; competidores: { at: string; proponentes: { extra: string | null }[] } | null },
+  ahora: number,
+): boolean {
+  const c = f.competidores;
+  if (!c || c.proponentes.length === 0) return true;
+  if (!f.converted_tender_id) return false;
+  if (c.proponentes.some((p) => p.extra === "Adjudicado")) return false;
+  return ahora - +new Date(c.at) > DIAS_REVISION_COMPETIDORES * 86400000;
+}

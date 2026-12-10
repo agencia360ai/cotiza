@@ -156,3 +156,63 @@ test("cruzarActa: montos y estatus del acta por número de propuesta; el nombre,
     { nombre: "DICEC, INC.", monto: null, extra: null },
   ]);
 });
+
+import { cambiosAcp, resumirHistorial } from "../src/lib/acp/sli-core";
+
+test("cambiosAcp: enmienda nueva y cierre movido; la primera lectura no avisa", () => {
+  assert.deepEqual(cambiosAcp(null, { enmienda: "2", cierre: "2026-12-17T16:30:00.000Z" }), []);
+  const c = cambiosAcp({ enmienda: "1", cierre: "2026-12-17T16:30:00.000Z" }, { enmienda: "2", cierre: "2026-12-22T16:30:00.000Z" });
+  assert.deepEqual(c.map((x) => [x.campo, x.antes, x.despues]), [
+    ["enmienda", "1", "2"],
+    ["fechaCierre", "2026-12-17T16:30:00.000Z", "2026-12-22T16:30:00.000Z"],
+  ]);
+  assert.match(c[0].resumen, /enmienda 2/);
+  assert.match(c[1].resumen, /22 dic/);
+  assert.deepEqual(cambiosAcp({ enmienda: null, cierre: null }, { enmienda: "1", cierre: null }).map((x) => x.campo), ["enmienda"], "la primera enmienda también avisa");
+  assert.deepEqual(cambiosAcp({ enmienda: "3", cierre: "x" }, { enmienda: "3", cierre: "x" }), []);
+});
+
+test("resumirHistorial: últimas licitaciones, la más baja y los competidores frecuentes", () => {
+  const h = resumirHistorial([
+    {
+      numero: "ACP-1",
+      titulo: "A/A EDIFICIO 1",
+      cierre: "2026-11-01T15:00:00.000Z",
+      proponentes: [
+        { nombre: "FRAYESO S.A.", monto: 7000, extra: null },
+        { nombre: "DICEC, INC.", monto: 8000, extra: null },
+        { nombre: "CLIMA TOTAL", monto: null, extra: null },
+      ],
+    },
+    {
+      numero: "ACP-2",
+      titulo: "CHILLER",
+      cierre: "2026-12-01T15:00:00.000Z",
+      proponentes: [
+        { nombre: "Frayeso, S.A.", monto: 50000, extra: "Adjudicado" },
+        { nombre: "OTRA", monto: 45000, extra: null },
+      ],
+    },
+    { numero: "ACP-3", titulo: "SIN PROPUESTAS", cierre: "2026-12-05T15:00:00.000Z", proponentes: [] },
+  ]);
+  assert.deepEqual(h.licitaciones.map((l) => l.numero), ["ACP-2", "ACP-1"], "la más reciente primero; sin propuestas no cuenta");
+  assert.deepEqual(h.licitaciones[1].menor, { nombre: "FRAYESO S.A.", monto: 7000 });
+  assert.equal(h.licitaciones[1].dicec, 8000);
+  assert.equal(h.licitaciones[0].adjudicada, "Frayeso, S.A.");
+  const f = h.frecuentes.find((x) => /frayeso/i.test(x.nombre))!;
+  assert.deepEqual({ veces: f.veces, min: f.montoMin, max: f.montoMax, baja: f.masBaja, adj: f.adjudicadas }, { veces: 2, min: 7000, max: 50000, baja: 1, adj: 1 });
+  assert.ok(!h.frecuentes.some((x) => /dicec/i.test(x.nombre)), "Dicec no se lista como competidor");
+});
+
+import { tocaConsultarPropuestas } from "../src/lib/acp/sli-core";
+
+test("tocaConsultarPropuestas: sin propuestas sí; en Mis licitaciones sin adjudicar, cada 3 días", () => {
+  const ahora = Date.parse("2026-12-20T12:00:00Z");
+  const hace = (dias: number) => new Date(ahora - dias * 86400000).toISOString();
+  assert.equal(tocaConsultarPropuestas({ converted_tender_id: null, competidores: null }, ahora), true);
+  assert.equal(tocaConsultarPropuestas({ converted_tender_id: null, competidores: { at: hace(1), proponentes: [] } }, ahora), true);
+  assert.equal(tocaConsultarPropuestas({ converted_tender_id: null, competidores: { at: hace(10), proponentes: [{ extra: null }] } }, ahora), false, "ajena con propuestas: basta una vez");
+  assert.equal(tocaConsultarPropuestas({ converted_tender_id: "t", competidores: { at: hace(1), proponentes: [{ extra: null }] } }, ahora), false);
+  assert.equal(tocaConsultarPropuestas({ converted_tender_id: "t", competidores: { at: hace(4), proponentes: [{ extra: null }] } }, ahora), true);
+  assert.equal(tocaConsultarPropuestas({ converted_tender_id: "t", competidores: { at: hace(9), proponentes: [{ extra: "Adjudicado" }] } }, ahora), false, "adjudicada: no se mira más");
+});

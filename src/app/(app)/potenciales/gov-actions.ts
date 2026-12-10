@@ -5,10 +5,18 @@ import { createClient } from "@/lib/supabase/server";
 import { getActiveOrgId } from "@/lib/org-context";
 import { sinAcceso } from "@/lib/acceso";
 import { syncGovTenders, TIPO_TO_ID, ID_TO_TIPO, safeIso } from "@/lib/panamacompra/sync";
-import { syncAcpTenders, detalleAcpParaLicitaciones, TIPO_CANAL, type StatsAcp } from "@/lib/acp/sync";
-import { bajarDocumentosAcp, propuestasAcp } from "@/lib/acp/sli";
-import { cruzarActa } from "@/lib/acp/sli-core";
-import { leerActaResumen } from "@/lib/ai/leer-acta-acp";
+import {
+  syncAcpTenders,
+  detalleAcpParaLicitaciones,
+  consultarCompetidoresCanal,
+  competidoresCanalPendientes,
+  historialCanal,
+  TIPO_CANAL,
+  type StatsAcp,
+} from "@/lib/acp/sync";
+import type { HistorialCanal } from "@/lib/acp/sli-core";
+import { bajarDocumentosAcp } from "@/lib/acp/sli";
+import { aplicarResultadoAlTender, type CompetidoresAuto, type CompetidoresData, type Relanzada } from "@/lib/licitaciones/resultado";
 import { evaluateTender } from "@/lib/panamacompra/evaluate";
 import {
   hasPanamaCompraConfig,
@@ -27,7 +35,6 @@ import {
   extractPrecioBreakdown,
   extractFechaCierre,
   type GovDetalle,
-  type PcProponente,
 } from "@/lib/panamacompra/client";
 import { hasDropboxConfig, createFolder, getSharedLink, listFolder, uploadFile, copyFile, searchFiles, type DbxEntry } from "@/lib/dropbox/client";
 import { analyzeTenderDocs, type GovDocAnalisis } from "@/lib/panamacompra/docs";
@@ -118,7 +125,6 @@ export async function setSubmissionDocEstado(
   return { ok: true, data: { docs_someter: plan } };
 }
 import type { GovTenderEval } from "@/lib/panamacompra/tamiz";
-import type { TenderStatus } from "@/lib/pipeline/types";
 
 // Carpeta base en Dropbox donde viven las licitaciones (override por env).
 const LICITACIONES_BASE =
@@ -559,75 +565,7 @@ export async function bajarPliegosCanal(govId: string): Promise<Result<{ subidos
 // Ganada + monto = el precio con el que se ganó. El resultado se PERSISTE en
 // gov_tenders.competidores (migración 0029) para no depender del gobierno.
 
-export type CompetidoresAuto = { estatus: "ganada" | "no_ganada" | null; monto: number | null };
-// Relanzamiento: el proceso quedó DESIERTO y se volvió a convocar con una fecha
-// nueva (varias convocatorias con el mismo número).
-export type Relanzada = { total: number; convocatoriaActiva: number | null; fechaNueva: string | null; fechaCambio: boolean };
-export type CompetidoresData = {
-  proponentes: PcProponente[];
-  vistaUsada: string | null;
-  abierta: boolean;
-  at: string;
-  auto: CompetidoresAuto | null;
-  relanzada: Relanzada | null;
-};
-
-// La empresa PROPIA en el portal (modo single-org DICEC): así detectamos cuál
-// de los proponentes somos nosotros. Override por env si algún día cambia.
-const RE_EMPRESA_PROPIA = new RegExp(process.env.PANAMACOMPRA_EMPRESA_MATCH || "dicec", "i");
-
-// Veredicto a partir del cuadro: ganamos si NUESTRA oferta salió adjudicada;
-// perdimos solo si estamos en la lista SIN adjudicar y OTRO sí quedó adjudicado
-// (mientras nadie esté adjudicado, el acto sigue en evaluación — no se toca el
-// estatus). `montoPropio` es el PRECIO REAL con el que participó DICEC (su
-// oferta), gane o pierda — es el número que el usuario quiere ver.
-function decidirResultado(proponentes: PcProponente[]): { ganamos: boolean; perdimos: boolean; montoPropio: number | null } {
-  const propio = proponentes.find((p) => RE_EMPRESA_PROPIA.test(p.nombre));
-  const rivalGano = proponentes.some((p) => !RE_EMPRESA_PROPIA.test(p.nombre) && p.extra === "Adjudicado");
-  const ganamos = !!propio && propio.extra === "Adjudicado";
-  return { ganamos, perdimos: !!propio && !ganamos && rivalGano, montoPropio: propio?.monto ?? null };
-}
-
-// Estados desde los que el veredicto puede ASCENDER el tender. Nunca degrada lo
-// que el usuario avanzó a mano: una Orden de proceder no vuelve a Ganada, y una
-// Ganada manual no baja a No ganada.
-const ASCENDIBLES_A_GANADA: TenderStatus[] = ["por_participar", "por_partir", "presentada", "en_revision", "no_ganada"];
-const ASCENDIBLES_A_NO_GANADA: TenderStatus[] = ["por_participar", "por_partir", "presentada", "en_revision"];
-
-async function aplicarResultadoAlTender(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  orgId: string,
-  tenderId: string,
-  proponentes: PcProponente[],
-): Promise<CompetidoresAuto | null> {
-  const { ganamos, perdimos, montoPropio } = decidirResultado(proponentes);
-  // Nada que aplicar si no estamos en el cuadro y no hubo veredicto.
-  if (!ganamos && !perdimos && montoPropio === null) return null;
-  const { data: t } = (await supabase
-    .from("tenders")
-    .select("status, amount_ref_usd")
-    .eq("id", tenderId)
-    .eq("org_id", orgId)
-    .maybeSingle()) as { data: { status: TenderStatus; amount_ref_usd: number | null } | null };
-  if (!t) return null;
-  const patch: Record<string, unknown> = {};
-  let estatus: CompetidoresAuto["estatus"] = null;
-  if (ganamos && ASCENDIBLES_A_GANADA.includes(t.status)) {
-    patch.status = "ganada";
-    estatus = "ganada";
-  } else if (perdimos && ASCENDIBLES_A_NO_GANADA.includes(t.status)) {
-    patch.status = "no_ganada";
-    estatus = "no_ganada";
-  }
-  // El monto pasa a ser el PRECIO REAL de la oferta de DICEC (gane, pierda o en
-  // revisión): reemplaza al referencial del gobierno por lo que se ofertó.
-  const montoActual = t.amount_ref_usd === null ? null : Number(t.amount_ref_usd);
-  if (montoPropio !== null && montoActual !== montoPropio) patch.amount_ref_usd = montoPropio;
-  if (Object.keys(patch).length === 0) return null;
-  const { error } = await supabase.from("tenders").update(patch).eq("id", tenderId).eq("org_id", orgId);
-  if (error) return null;
-  return { estatus, monto: typeof patch.amount_ref_usd === "number" ? patch.amount_ref_usd : null };
-}
+export type { CompetidoresAuto, Relanzada, CompetidoresData } from "@/lib/licitaciones/resultado";
 
 export async function getGovTenderCompetidores(govId: string): Promise<Result<CompetidoresData>> {
   const c = await ctx();
@@ -704,52 +642,24 @@ export async function getGovTenderCompetidores(govId: string): Promise<Result<Co
   }
 }
 
-// Las del Canal de Panamá: la lista exacta de propuestas sale de ObtenerACR y
-// los montos, del acta-cuadro resumen (PDF) leída con IA; se cruzan por número
-// de propuesta. El acta queda además en la carpeta de Dropbox, si hay.
+// Las del Canal de Panamá: ver consultarCompetidoresCanal (lib/acp/sync), que
+// usa también la consulta automática del cron.
 async function competidoresCanal(
   c: { supabase: Awaited<ReturnType<typeof createClient>>; orgId: string },
   govId: string,
   g: { raw: unknown; fecha_cierre: string | null; converted_tender_id: string | null; dropbox_folder_path?: string | null },
 ): Promise<Result<CompetidoresData>> {
-  const raw = (g.raw ?? {}) as { detalle?: unknown; numero?: unknown; headerId?: unknown };
-  if (typeof raw.detalle !== "string" || typeof raw.numero !== "string" || typeof raw.headerId !== "string") {
-    return { error: "A esta licitación del Canal le faltan datos para consultarla; toca Actualizar en Potenciales del gobierno." };
-  }
-  const abierta = !!g.fecha_cierre && +new Date(g.fecha_cierre) > Date.now();
-  try {
-    const { lista, acta, estatus } = await propuestasAcp(raw.detalle, raw.numero, raw.headerId);
-    let proponentes: PcProponente[] = lista.map((p) => ({ nombre: p.nombre, monto: null, extra: null }));
-    if (acta) {
-      try {
-        proponentes = cruzarActa(lista, await leerActaResumen(acta));
-      } catch {
-        /* sin montos: la lista igual sirve */
-      }
-      if (g.dropbox_folder_path && hasDropboxConfig()) {
-        await uploadFile(`${g.dropbox_folder_path}/Acta-cuadro resumen.pdf`, acta, { overwrite: true }).catch(() => null);
-      }
-    }
-    let auto: CompetidoresAuto | null = null;
-    if (g.converted_tender_id && proponentes.length > 0) {
-      auto = await aplicarResultadoAlTender(c.supabase, c.orgId, g.converted_tender_id, proponentes);
-    }
-    const data: CompetidoresData = {
-      proponentes,
-      vistaUsada: `Canal de Panamá · acta-cuadro resumen${estatus ? ` · ${estatus}` : ""}`,
-      abierta,
-      at: new Date().toISOString(),
-      auto,
-      relanzada: null,
-    };
-    if (proponentes.length > 0) {
-      await c.supabase.from("gov_tenders").update({ competidores: data }).eq("id", govId).eq("org_id", c.orgId);
-    }
-    if (auto) revalidatePath("/potenciales");
-    return { ok: true, data };
-  } catch (e) {
-    return { error: e instanceof Error ? e.message : "No se pudieron consultar las propuestas en el Canal" };
-  }
+  const r = await consultarCompetidoresCanal(c.supabase, c.orgId, govId, g);
+  if ("error" in r) return { error: r.error };
+  if (r.data.auto) revalidatePath("/potenciales");
+  return { ok: true, data: r.data };
+}
+
+/** Quiénes se presentan en las del Canal del rubro y con qué montos. */
+export async function getHistorialCanal(): Promise<Result<HistorialCanal>> {
+  const c = await ctx();
+  if (!c.ok) return { error: c.error };
+  return { ok: true, data: await historialCanal(c.supabase, c.orgId) };
 }
 
 // Diagnóstico: datos CRUDOS de las propuestas de un acto. Golpea los endpoints de
@@ -1411,8 +1321,11 @@ export async function refreshGovTenders(full?: boolean): Promise<
 export async function refreshAcpTenders(): Promise<Result<StatsAcp>> {
   const c = await ctx();
   if (!c.ok) return { error: c.error };
-  const r = await syncAcpTenders(c.supabase, c.orgId, { deadlineTs: Date.now() + 200_000 });
+  const deadlineTs = Date.now() + 220_000;
+  const r = await syncAcpTenders(c.supabase, c.orgId, { deadlineTs: deadlineTs - 60_000 });
   if ("error" in r) return { error: r.error };
+  // Las que cerraron: sus propuestas, sin esperar al cron.
+  r.data.competidores = await competidoresCanalPendientes(c.supabase, c.orgId, { deadlineTs, max: 2 });
   revalidatePath("/potenciales");
   revalidatePath("/licitaciones");
   return { ok: true, data: r.data };

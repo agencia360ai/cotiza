@@ -63,7 +63,9 @@ export async function revisarParticipadas(): Promise<ResultadoRevision> {
     };
   }
 
-  const filas = (data ?? []) as FilaVigilada[];
+  // Las del Canal de Panamá no están en PanamaCompra: sus enmiendas y su cierre
+  // los vigila la lectura del Canal (lib/acp/sync), y sus propuestas, el cron.
+  const filas = ((data ?? []) as FilaVigilada[]).filter((f) => !/^ACP-\d+$/i.test(f.acto_number?.trim() ?? ""));
   if (filas.length === 0) return { ok: true, revisadas: 0, conCambios: 0, fallidas: [] };
 
   // Los eventos y la foto los escribe el admin client: son datos del sistema,
