@@ -2877,26 +2877,7 @@ function GovLicitacionPanel({
       ) : null}
 
       {/* Check status: competidores + resultado automático (tras el acto). */}
-      {canal ? (
-        <div className="rounded-lg bg-white p-2.5 ring-1 ring-inset ring-slate-100">
-          <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Competidores · propuestas recibidas</span>
-          <p className="mt-1.5 text-[11px] text-slate-500">
-            El Canal publica el resumen de las propuestas recibidas y el acta-cuadro resumen cuando cierra el acto. Se consultan en su
-            sitio{g.url ? (
-              <>
-                {" "}
-                —{" "}
-                <a href={g.url} target="_blank" rel="noopener noreferrer" className="font-semibold text-blue-600 hover:underline">
-                  ver la licitación
-                </a>
-              </>
-            ) : null}
-            .
-          </p>
-        </div>
-      ) : (
-        <CompetidoresCard govId={g.govId} initial={g.competidores} onAuto={onAuto} />
-      )}
+      <CompetidoresCard govId={g.govId} initial={g.competidores} onAuto={onAuto} canal={canal} />
     </div>
   );
 }

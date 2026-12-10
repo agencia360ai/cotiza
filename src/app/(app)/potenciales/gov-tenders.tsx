@@ -376,10 +376,13 @@ export function CompetidoresCard({
   govId,
   initial,
   onAuto,
+  canal = false,
 }: {
   govId: string;
   initial?: CompetidoresData | null;
   onAuto?: (patch: Partial<{ status: TenderStatus; amount_ref_usd: number; delivery_date: string }>) => void;
+  /** Del Canal de Panamá: las propuestas salen del acta-cuadro resumen del SLI. */
+  canal?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<CompetidoresData | null>(initial ?? null);
@@ -505,17 +508,21 @@ export function CompetidoresCard({
           <p className="mt-2 text-[11px] italic text-slate-400">
             {res.abierta
               ? "Aún no cierra — las propuestas de otros oferentes son secretas hasta el acto de apertura."
-              : "PanamaCompra no expuso las propuestas para este proceso (o cambió la vista). Si tienes el link de la tabla de propuestas, lo afino para que salga siempre."}
+              : canal
+                ? "El Canal todavía no publica las propuestas recibidas de esta licitación (se publican en el acto de apertura)."
+                : "PanamaCompra no expuso las propuestas para este proceso (o cambió la vista). Si tienes el link de la tabla de propuestas, lo afino para que salga siempre."}
           </p>
         )
       ) : (
         <p className="mt-1.5 text-[11px] text-slate-400">
-          Consulta quién más ofertó y si ya se adjudicó: si DICEC ganó, la licitación se marca Ganada con el monto ganador automáticamente.
+          {canal
+            ? "Consulta en el Canal quién ofertó y con qué monto (del acta-cuadro resumen, que también queda en la carpeta): si DICEC salió adjudicada, la licitación se marca Ganada."
+            : "Consulta quién más ofertó y si ya se adjudicó: si DICEC ganó, la licitación se marca Ganada con el monto ganador automáticamente."}
         </p>
       )}
 
       {/* Diagnóstico: datos CRUDOS de PanamaCompra — para entender si los precios están accesibles. */}
-      <div className="mt-2 border-t border-slate-100 pt-2">
+      <div className={cn("mt-2 border-t border-slate-100 pt-2", canal && "hidden")}>
         {!showRaw ? (
           <button type="button" onClick={verRaw} className="text-[10px] font-semibold text-slate-400 hover:text-slate-600">
             🔍 Ver datos crudos de las propuestas
@@ -579,7 +586,7 @@ function DetallePliego({
   onVerMisLicitaciones: () => void;
 }) {
   const d = r.detalle;
-  const competidores = esCanal(r) ? null : <CompetidoresCard govId={r.id} initial={r.competidores} />;
+  const competidores = <CompetidoresCard govId={r.id} initial={r.competidores} canal={esCanal(r)} />;
   // Título COMPLETO al expandir (en la fila va recortado a 2 líneas).
   const encabezado = (
     <div className="rounded-xl border border-slate-100 bg-white p-3.5">

@@ -125,3 +125,34 @@ test("esPdf: el SLI responde una imagen cuando el documento no existe", () => {
   assert.equal(esPdf(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d])), false);
   assert.equal(esPdf(new Uint8Array()), false);
 });
+
+import { cruzarActa, parseObtenerACR } from "../src/lib/acp/sli-core";
+
+test("parseObtenerACR: la lista de propuestas tal como la devuelve el SLI", () => {
+  const r = parseObtenerACR(
+    '[{"nombre":"NGU HOLDING S DE RL","numero":"8974514832","secuencia":"1065589","link_active":true},{"nombre":"G \\u0026 G BUSINESS  CONSULTING","numero":"1","secuencia":"1065660","link_active":true},{"nombre":"","secuencia":"1"}]',
+  );
+  assert.deepEqual(r, [
+    { nombre: "NGU HOLDING S DE RL", propuesta: "1065589" },
+    { nombre: "G & G BUSINESS CONSULTING", propuesta: "1065660" },
+  ]);
+  assert.deepEqual(parseObtenerACR("False"), []);
+  assert.deepEqual(parseObtenerACR(""), []);
+});
+
+test("cruzarActa: montos y estatus del acta por número de propuesta; el nombre, de la lista", () => {
+  const lista = [
+    { nombre: "NGU HOLDING S DE RL", propuesta: "1065589" },
+    { nombre: "FRAYESO S.A.", propuesta: "1065699" },
+    { nombre: "DICEC, INC.", propuesta: "1065800" },
+  ];
+  const r = cruzarActa(lista, [
+    { propuesta: "1065699", razonSocial: "FRAYESO", monto: 7000, estatus: "ADJUDICADA" },
+    { propuesta: "1065589", razonSocial: "NGU HOLDING", monto: 8320, estatus: null },
+  ]);
+  assert.deepEqual(r, [
+    { nombre: "NGU HOLDING S DE RL", monto: 8320, extra: null },
+    { nombre: "FRAYESO S.A.", monto: 7000, extra: "Adjudicado" },
+    { nombre: "DICEC, INC.", monto: null, extra: null },
+  ]);
+});

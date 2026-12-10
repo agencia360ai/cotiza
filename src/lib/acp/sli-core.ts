@@ -281,3 +281,50 @@ export function documentosAcp(numero: string, headerId: string, lineas: LineaAcp
 
 /** ¿Los bytes son un PDF? El SLI responde 200 con una imagen cuando no encuentra el documento. */
 export const esPdf = (b: Uint8Array) => b.length > 4 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46;
+
+// ── Propuestas recibidas (acta-cuadro resumen) ─────────────────────────────
+
+export type ProponenteAcp = { nombre: string; propuesta: string };
+
+/**
+ * La respuesta de /sli/Comunes/ObtenerACR: un JSON con una entrada por
+ * propuesta recibida ({ nombre, numero, secuencia, link_active }). "secuencia"
+ * es el "Número de Propuesta" que sale en el acta. Antes de abrir las
+ * propuestas responde vacío o "False".
+ */
+export function parseObtenerACR(texto: string): ProponenteAcp[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(texto);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(json)) return [];
+  const out: ProponenteAcp[] = [];
+  for (const x of json as Record<string, unknown>[]) {
+    const nombre = typeof x?.nombre === "string" ? x.nombre.replace(/\s+/g, " ").trim() : "";
+    const propuesta = x?.secuencia != null ? String(x.secuencia).trim() : "";
+    if (nombre && propuesta) out.push({ nombre, propuesta });
+  }
+  return out;
+}
+
+export type FilaActa = { propuesta: string; razonSocial: string | null; monto: number | null; estatus: string | null };
+
+/**
+ * Junta la lista exacta de proponentes (ObtenerACR) con lo leído del acta
+ * (montos y estatus), por número de propuesta. El nombre siempre sale de la
+ * lista: el del acta viene partido en varias líneas.
+ */
+export function cruzarActa(lista: ProponenteAcp[], filas: FilaActa[]): { nombre: string; monto: number | null; extra: string | null }[] {
+  const porNumero = new Map(filas.map((f) => [f.propuesta.replace(/\D/g, ""), f]));
+  return lista.map((p) => {
+    const f = porNumero.get(p.propuesta.replace(/\D/g, ""));
+    const estatus = f?.estatus?.trim() || null;
+    return {
+      nombre: p.nombre,
+      monto: f?.monto ?? null,
+      extra: estatus ? (/adjudic/i.test(estatus) ? "Adjudicado" : estatus) : null,
+    };
+  });
+}

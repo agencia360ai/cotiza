@@ -6,7 +6,9 @@ import { getActiveOrgId } from "@/lib/org-context";
 import { sinAcceso } from "@/lib/acceso";
 import { syncGovTenders, TIPO_TO_ID, ID_TO_TIPO, safeIso } from "@/lib/panamacompra/sync";
 import { syncAcpTenders, detalleAcpParaLicitaciones, TIPO_CANAL, type StatsAcp } from "@/lib/acp/sync";
-import { bajarDocumentosAcp } from "@/lib/acp/sli";
+import { bajarDocumentosAcp, propuestasAcp } from "@/lib/acp/sli";
+import { cruzarActa } from "@/lib/acp/sli-core";
+import { leerActaResumen } from "@/lib/ai/leer-acta-acp";
 import { evaluateTender } from "@/lib/panamacompra/evaluate";
 import {
   hasPanamaCompraConfig,
@@ -630,16 +632,24 @@ async function aplicarResultadoAlTender(
 export async function getGovTenderCompetidores(govId: string): Promise<Result<CompetidoresData>> {
   const c = await ctx();
   if (!c.ok) return { error: c.error };
-  if (!hasPanamaCompraConfig()) return { error: "Faltan PANAMACOMPRA_USER / PANAMACOMPRA_PASSWORD en Vercel." };
   const { data: g } = (await c.supabase
     .from("gov_tenders")
-    .select("num_proceso, tipo, raw, fecha_cierre, converted_tender_id")
+    .select("num_proceso, tipo, raw, fecha_cierre, converted_tender_id, dropbox_folder_path")
     .eq("id", govId)
     .eq("org_id", c.orgId)
     .maybeSingle()) as {
-    data: { num_proceso: string; tipo: string | null; raw: unknown; fecha_cierre: string | null; converted_tender_id: string | null } | null;
+    data: {
+      num_proceso: string;
+      tipo: string | null;
+      raw: unknown;
+      fecha_cierre: string | null;
+      converted_tender_id: string | null;
+      dropbox_folder_path?: string | null;
+    } | null;
   };
   if (!g) return { error: "No encontrada" };
+  if (g.tipo === TIPO_CANAL) return competidoresCanal(c, govId, g);
+  if (!hasPanamaCompraConfig()) return { error: "Faltan PANAMACOMPRA_USER / PANAMACOMPRA_PASSWORD en Vercel." };
   const rw = g.raw as { idProcesosContratacionFlujos?: string | number } | null;
   const idFlujos = rw?.idProcesosContratacionFlujos;
   const idTipo = idTipoDe(g.tipo, g.raw);
@@ -691,6 +701,54 @@ export async function getGovTenderCompetidores(govId: string): Promise<Result<Co
     return { ok: true, data };
   } catch (e) {
     return { error: e instanceof Error ? e.message : "No se pudieron consultar las propuestas" };
+  }
+}
+
+// Las del Canal de Panamá: la lista exacta de propuestas sale de ObtenerACR y
+// los montos, del acta-cuadro resumen (PDF) leída con IA; se cruzan por número
+// de propuesta. El acta queda además en la carpeta de Dropbox, si hay.
+async function competidoresCanal(
+  c: { supabase: Awaited<ReturnType<typeof createClient>>; orgId: string },
+  govId: string,
+  g: { raw: unknown; fecha_cierre: string | null; converted_tender_id: string | null; dropbox_folder_path?: string | null },
+): Promise<Result<CompetidoresData>> {
+  const raw = (g.raw ?? {}) as { detalle?: unknown; numero?: unknown; headerId?: unknown };
+  if (typeof raw.detalle !== "string" || typeof raw.numero !== "string" || typeof raw.headerId !== "string") {
+    return { error: "A esta licitación del Canal le faltan datos para consultarla; toca Actualizar en Potenciales del gobierno." };
+  }
+  const abierta = !!g.fecha_cierre && +new Date(g.fecha_cierre) > Date.now();
+  try {
+    const { lista, acta, estatus } = await propuestasAcp(raw.detalle, raw.numero, raw.headerId);
+    let proponentes: PcProponente[] = lista.map((p) => ({ nombre: p.nombre, monto: null, extra: null }));
+    if (acta) {
+      try {
+        proponentes = cruzarActa(lista, await leerActaResumen(acta));
+      } catch {
+        /* sin montos: la lista igual sirve */
+      }
+      if (g.dropbox_folder_path && hasDropboxConfig()) {
+        await uploadFile(`${g.dropbox_folder_path}/Acta-cuadro resumen.pdf`, acta, { overwrite: true }).catch(() => null);
+      }
+    }
+    let auto: CompetidoresAuto | null = null;
+    if (g.converted_tender_id && proponentes.length > 0) {
+      auto = await aplicarResultadoAlTender(c.supabase, c.orgId, g.converted_tender_id, proponentes);
+    }
+    const data: CompetidoresData = {
+      proponentes,
+      vistaUsada: `Canal de Panamá · acta-cuadro resumen${estatus ? ` · ${estatus}` : ""}`,
+      abierta,
+      at: new Date().toISOString(),
+      auto,
+      relanzada: null,
+    };
+    if (proponentes.length > 0) {
+      await c.supabase.from("gov_tenders").update({ competidores: data }).eq("id", govId).eq("org_id", c.orgId);
+    }
+    if (auto) revalidatePath("/potenciales");
+    return { ok: true, data };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "No se pudieron consultar las propuestas en el Canal" };
   }
 }
 

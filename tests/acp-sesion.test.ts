@@ -66,6 +66,23 @@ function servidor(opts: { paginas: number; bloquear?: boolean }) {
       if (ses) (ses as { detalle?: boolean }).detalle = true;
       return res.writeHead(200).end(ses ? DET : "sin sesion");
     }
+    if (url.pathname === "/sli/Comunes/ObtenerACR" && req.method === "POST") {
+      let cuerpo = "";
+      req.on("data", (c) => (cuerpo += c));
+      req.on("end", () => {
+        const f = new URLSearchParams(cuerpo);
+        const ok =
+          !!(ses as { detalle?: boolean } | undefined)?.detalle &&
+          req.headers["x-requested-with"] === "XMLHttpRequest" &&
+          f.get("__RequestVerificationToken") === "tok-ajax-789" &&
+          f.get("p_rfq") === "215698" &&
+          f.get("po_header") === "1494422";
+        res.writeHead(200, { "Content-Type": "application/json" }).end(
+          ok ? JSON.stringify([{ nombre: "NGU HOLDING S DE RL", numero: "89", secuencia: "1065589", link_active: true }, { nombre: "DICEC, INC.", numero: "12", secuencia: "1065600", link_active: true }]) : "False",
+        );
+      });
+      return;
+    }
     if (url.pathname.startsWith("/sli/Comunes/")) {
       // Como el real: la impresión sale suelta; el resto solo dentro de la
       // sesión que abrió el detalle. Si no, una imagen de "File not found".
@@ -131,5 +148,18 @@ test("bajarDocumentosAcp: abre el detalle en la sesión y baja solo lo que es PD
     const iDetalle = visto.indexOf("GET /sli/Licitaciones/LicitacionHeader");
     const iPliego = visto.findIndex((v) => v.includes("ImpresionPliegoCargo_1_2"));
     assert.ok(iDetalle >= 0 && iDetalle < iPliego, "el detalle se abre antes de pedir los pliegos");
+  });
+});
+
+test("propuestasAcp: con el token del detalle pide la lista y baja el acta", async () => {
+  await conServidor({ paginas: 1 }, async () => {
+    const { propuestasAcp } = await import("../src/lib/acp/sli");
+    const r = await propuestasAcp("/sli/LicitacionesBusqueda/RedirectLicitaciones?HeaderId=1494422&NumeroLicitacion=215698", "215698", "1494422");
+    assert.equal(r.estatus, "ANUNCIO");
+    assert.deepEqual(r.lista, [
+      { nombre: "NGU HOLDING S DE RL", propuesta: "1065589" },
+      { nombre: "DICEC, INC.", propuesta: "1065600" },
+    ]);
+    assert.ok(r.acta && new TextDecoder().decode(r.acta).includes("ImpresionActaResumen?p_rfq=215698&po_header=1494422"));
   });
 });
