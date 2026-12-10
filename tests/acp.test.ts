@@ -148,6 +148,23 @@ test("parseDetalle + documentosAcp: anexos y atributos sin comillas (ACP-215013,
   );
 });
 
+test("parseDetalle: la clave del anexo va tal cual, con el punto que a veces trae (ACP-215649)", () => {
+  const html =
+    '<p class="">Anexos</p> <u><a class="selectNumberAttachment" style="cursor:pointer;" data-anexos=215649-1>1</a></u>' +
+    '&nbsp; <u><a class="selectNumberAttachment" style="cursor:pointer;" data-anexos=215649-2.>2.</a></u>';
+  const d = parseDetalle(html);
+  assert.deepEqual(d.anexos, ["215649-1", "215649-2."]);
+  const docs = documentosAcp("215649", "1492288", [], d.anexos).filter((x) => x.anexo);
+  assert.deepEqual(
+    docs.map((x) => [x.nombre, x.ruta]),
+    [
+      ["Anexo 1", "/sli/Licitaciones/GetPliegoAttachment?rfqNumberAttachment=215649-1"],
+      ["Anexo 2", "/sli/Licitaciones/GetPliegoAttachment?rfqNumberAttachment=215649-2."],
+    ],
+  );
+  assert.equal(extensionAcp("inline; filename=215649-2..pdf", "application/pdf"), ".pdf");
+});
+
 import { extensionAcp } from "../src/lib/acp/sli-core";
 
 test("extensionAcp: del nombre que manda el Canal, o del tipo", () => {

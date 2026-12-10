@@ -215,7 +215,8 @@ export function parseDetalle(html: string): DetalleAcp {
   const anexos = [
     ...new Set(
       [...html.matchAll(/<a\b[^>]*class=["']?selectNumberAttachment\b[^>]*>/gi)]
-        .map((a) => a[0].match(/data-anexos=["']?([\w-]+)/i)?.[1])
+        .map((a) => a[0].match(/data-anexos=(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i))
+        .map((m) => (m ? (m[1] ?? m[2] ?? m[3]).trim() : undefined))
         .filter((k): k is string => !!k),
     ),
   ];
@@ -317,7 +318,8 @@ export function documentosAcp(numero: string, headerId: string, lineas: LineaAcp
     { nombre: "Texto completo de clausulas.pdf", ruta: "/sli/Comunes/GetPliegoUnico" },
     { nombre: "Instrucciones generales.pdf", ruta: `/sli/Comunes/ImpresionIntruccionesGenerales?po_header=${h}&p_rfq=${n}` },
     ...anexos.map((k) => ({
-      nombre: `Anexo ${k.split("-").pop()}`,
+      // La clave va tal cual (el Canal tiene "215649-2." con punto); el nombre, sin él.
+      nombre: `Anexo ${(k.split("-").pop() ?? k).replace(/[.\s]+$/, "")}`,
       ruta: `/sli/Licitaciones/GetPliegoAttachment?rfqNumberAttachment=${encodeURIComponent(k)}`,
       anexo: true,
     })),

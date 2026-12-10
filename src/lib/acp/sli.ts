@@ -253,8 +253,10 @@ export async function bajarDocumentosAcp(
     await dormir(PAUSA_MS);
     try {
       const a = await s.archivo(d.ruta);
-      // Un anexo puede no ser PDF; se reconoce porque el Canal lo manda con nombre de archivo.
-      const vale = esPdf(a.bytes) || (!!d.anexo && a.bytes.length > 0 && /filename/i.test(a.disposicion ?? ""));
+      // Un anexo puede no ser PDF; se reconoce porque el Canal lo manda con
+      // nombre de archivo. Cuando no existe manda una imagen "notFound.jpg".
+      const archivo = a.disposicion?.match(/filename\*?=(?:UTF-8'')?"?([^";]+)/i)?.[1] ?? "";
+      const vale = esPdf(a.bytes) || (!!d.anexo && a.bytes.length > 0 && !!archivo && !/not ?found/i.test(archivo));
       if (!vale) {
         omitidos.push(d.nombre);
         continue;
