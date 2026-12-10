@@ -97,7 +97,7 @@ export async function syncAcpTenders(db: Db, orgId: string, opts: { deadlineTs: 
     }
 
     // Enmiendas y cierres movidos en las que ya están en Mis licitaciones.
-    const enmiendas = await avisarCambios(db, orgId, listado.items, previaDe, vencido);
+    const enmiendas = await avisarCambios(db, orgId, listado.items, previaDe, opts.deadlineTs);
 
     const relevantes = (await clasificarPendientes(db, orgId, nowIso, vencido, opts.deadlineTs)) + porCategoria.length;
 
@@ -157,7 +157,8 @@ type Previa = { raw: Partial<ItemAcp> | null; converted_tender_id: string | null
  * licitación (lo muestra el panel de vigilancia), un evento en la bitácora y,
  * con enmienda, los pliegos se vuelven a bajar a la carpeta.
  */
-async function avisarCambios(db: Db, orgId: string, items: ItemAcp[], previaDe: Map<string, Previa>, vencido: () => boolean): Promise<number> {
+async function avisarCambios(db: Db, orgId: string, items: ItemAcp[], previaDe: Map<string, Previa>, limite: number): Promise<number> {
+  const vencido = () => Date.now() > limite;
   // La bitácora la escribe el sistema (service role): RLS solo deja leerla.
   const sistema: Db = hasAdminCredentials() ? (createAdminClient() as unknown as Db) : db;
   const ahora = new Date().toISOString();
@@ -194,8 +195,16 @@ async function avisarCambios(db: Db, orgId: string, items: ItemAcp[], previaDe: 
       ) {
         rebajas++;
         try {
-          const { archivos } = await bajarDocumentosAcp(it.detalle, it.numero, it.headerId);
-          for (const a of archivos) await uploadFile(`${previa.dropbox_folder_path}/${a.nombre}`, a.bytes, { overwrite: true });
+          const carpeta = previa.dropbox_folder_path;
+          await bajarDocumentosAcp(
+            it.detalle,
+            it.numero,
+            it.headerId,
+            async (nombre, bytes) => {
+              await uploadFile(`${carpeta}/${nombre}`, bytes, { overwrite: true });
+            },
+            { deadlineTs: limite },
+          );
         } catch {
           /* el aviso queda igual; los pliegos se pueden bajar a mano */
         }

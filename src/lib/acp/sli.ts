@@ -5,6 +5,7 @@ import {
   documentosAcp,
   esBloqueoWaf,
   esPdf,
+  extensionAcp,
   parseDetalle,
   parseObtenerACR,
   parseResultados,
@@ -89,14 +90,15 @@ class Sesion {
   }
 
   /** Pide un archivo dentro de la sesión (los pliegos no responden fuera de ella). */
-  async archivo(ruta: string): Promise<Uint8Array> {
+  async archivo(ruta: string): Promise<{ bytes: Uint8Array; tipo: string | null; disposicion: string | null }> {
     let url = new URL(ruta, base()).toString();
     for (let salto = 0; salto < 6; salto++) {
       const r = await undiciFetch(url, {
         headers: this.headers({ Accept: "application/pdf,*/*;q=0.8", "Sec-Fetch-Dest": "iframe" }),
         redirect: "manual",
         dispatcher: agente,
-        signal: AbortSignal.timeout(60_000),
+        // Los anexos (planos) pesan ~10 MB.
+        signal: AbortSignal.timeout(90_000),
       });
       this.guardarCookies(r.headers as unknown as Headers);
       const destino = r.headers.get("location");
@@ -105,7 +107,11 @@ class Sesion {
         continue;
       }
       if (r.status === 403) throw new AcpBloqueado();
-      return new Uint8Array(await r.arrayBuffer());
+      return {
+        bytes: new Uint8Array(await r.arrayBuffer()),
+        tipo: r.headers.get("content-type"),
+        disposicion: r.headers.get("content-disposition"),
+      };
     }
     throw new Error("El SLI del Canal redirigió demasiadas veces");
   }
@@ -220,31 +226,48 @@ export async function detalleAcp(s: Sesion | null, ruta: string): Promise<Detall
 /**
  * Baja los documentos de una licitación: abre la sesión, entra al detalle (eso
  * deja la licitación "abierta" en la sesión, como en el navegador) y pide cada
- * documento. Lo que no es PDF se reporta como omitido: el SLI responde con una
- * imagen cuando ese documento no existe para la licitación.
+ * documento, anexos e información adicional de las líneas incluidos. Lo que no
+ * llega se reporta como omitido: el SLI responde con una imagen cuando ese
+ * documento no existe para la licitación. Cada archivo se entrega a `guardar`
+ * apenas llega, para no juntar decenas de MB en memoria; con `deadlineTs`, lo
+ * que no alcanza a bajarse también queda como omitido.
  */
-export async function bajarDocumentosAcp(ruta: string, numero: string, headerId: string): Promise<{
-  archivos: { nombre: string; bytes: Uint8Array }[];
-  omitidos: string[];
-}> {
+export async function bajarDocumentosAcp(
+  ruta: string,
+  numero: string,
+  headerId: string,
+  guardar: (nombre: string, bytes: Uint8Array) => Promise<void>,
+  opts: { deadlineTs?: number } = {},
+): Promise<{ subidos: string[]; omitidos: string[] }> {
   const s = new Sesion();
   await s.pedir("/sli/LicitacionesBusqueda/Welcome");
   await dormir(PAUSA_MS);
   const detalle = parseDetalle(await s.pedir(ruta));
-  const archivos: { nombre: string; bytes: Uint8Array }[] = [];
+  const subidos: string[] = [];
   const omitidos: string[] = [];
-  for (const d of documentosAcp(numero, headerId, detalle.lineas)) {
+  for (const d of documentosAcp(numero, headerId, detalle.lineas, detalle.anexos)) {
+    if (opts.deadlineTs && Date.now() > opts.deadlineTs) {
+      omitidos.push(`${d.nombre} (no alcanzó el tiempo)`);
+      continue;
+    }
     await dormir(PAUSA_MS);
     try {
-      const bytes = await s.archivo(d.ruta);
-      if (esPdf(bytes)) archivos.push({ nombre: d.nombre, bytes });
-      else omitidos.push(d.nombre);
+      const a = await s.archivo(d.ruta);
+      // Un anexo puede no ser PDF; se reconoce porque el Canal lo manda con nombre de archivo.
+      const vale = esPdf(a.bytes) || (!!d.anexo && a.bytes.length > 0 && /filename/i.test(a.disposicion ?? ""));
+      if (!vale) {
+        omitidos.push(d.nombre);
+        continue;
+      }
+      const nombre = d.anexo ? `${d.nombre}${extensionAcp(a.disposicion, a.tipo)}` : d.nombre;
+      await guardar(nombre, a.bytes);
+      subidos.push(nombre);
     } catch (e) {
       if (e instanceof AcpBloqueado) throw e;
       omitidos.push(d.nombre);
     }
   }
-  return { archivos, omitidos };
+  return { subidos, omitidos };
 }
 
 /**
@@ -270,7 +293,7 @@ export async function propuestasAcp(ruta: string, numero: string, headerId: stri
   const lista = parseObtenerACR(await s.ajax("/sli/Comunes/ObtenerACR", form));
   if (lista.length === 0) return { estatus, lista, acta: null };
   await dormir(PAUSA_MS);
-  const bytes = await s.archivo(`/sli/Comunes/ImpresionActaResumen?p_rfq=${encodeURIComponent(numero)}&po_header=${encodeURIComponent(headerId)}`);
+  const { bytes } = await s.archivo(`/sli/Comunes/ImpresionActaResumen?p_rfq=${encodeURIComponent(numero)}&po_header=${encodeURIComponent(headerId)}`);
   return { estatus, lista, acta: esPdf(bytes) ? bytes : null };
 }
 
