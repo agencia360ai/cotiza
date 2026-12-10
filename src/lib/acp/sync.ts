@@ -11,6 +11,7 @@ import {
   cambiosAcp,
   cruzarActa,
   detalleParaLicitaciones,
+  esLineaDicec,
   numeroLicitaciones,
   resumirHistorial,
   tocaConsultarPropuestas,
@@ -96,7 +97,7 @@ export async function syncAcpTenders(db: Db, orgId: string, opts: { deadlineTs: 
     }
 
     // Enmiendas y cierres movidos en las que ya están en Mis licitaciones.
-    const enmiendas = await avisarCambios(db, orgId, listado.items, previaDe, vencido);
+    const enmiendas = await avisarCambios(db, orgId, listado.items, previaDe, opts.deadlineTs);
 
     const relevantes = (await clasificarPendientes(db, orgId, nowIso, vencido, opts.deadlineTs)) + porCategoria.length;
 
@@ -156,7 +157,8 @@ type Previa = { raw: Partial<ItemAcp> | null; converted_tender_id: string | null
  * licitación (lo muestra el panel de vigilancia), un evento en la bitácora y,
  * con enmienda, los pliegos se vuelven a bajar a la carpeta.
  */
-async function avisarCambios(db: Db, orgId: string, items: ItemAcp[], previaDe: Map<string, Previa>, vencido: () => boolean): Promise<number> {
+async function avisarCambios(db: Db, orgId: string, items: ItemAcp[], previaDe: Map<string, Previa>, limite: number): Promise<number> {
+  const vencido = () => Date.now() > limite;
   // La bitácora la escribe el sistema (service role): RLS solo deja leerla.
   const sistema: Db = hasAdminCredentials() ? (createAdminClient() as unknown as Db) : db;
   const ahora = new Date().toISOString();
@@ -193,8 +195,16 @@ async function avisarCambios(db: Db, orgId: string, items: ItemAcp[], previaDe: 
       ) {
         rebajas++;
         try {
-          const { archivos } = await bajarDocumentosAcp(it.detalle, it.numero, it.headerId);
-          for (const a of archivos) await uploadFile(`${previa.dropbox_folder_path}/${a.nombre}`, a.bytes, { overwrite: true });
+          const carpeta = previa.dropbox_folder_path;
+          await bajarDocumentosAcp(
+            it.detalle,
+            it.numero,
+            it.headerId,
+            async (nombre, bytes) => {
+              await uploadFile(`${carpeta}/${nombre}`, bytes, { overwrite: true });
+            },
+            { deadlineTs: limite },
+          );
         } catch {
           /* el aviso queda igual; los pliegos se pueden bajar a mano */
         }
@@ -263,25 +273,32 @@ export async function consultarCompetidoresCanal(
 /** Cuántos días después del cierre se sigue mirando una licitación del Canal. */
 const DIAS_SEGUIMIENTO = 45;
 
+const lineaDicec = (f: { titulo: string | null; raw: unknown; converted_tender_id: string | null }) =>
+  esLineaDicec({
+    titulo: f.titulo,
+    categoriaDicec: (f.raw as { categoriaDicec?: string | null } | null)?.categoriaDicec ?? null,
+    enMisLicitaciones: !!f.converted_tender_id,
+  });
+
 /**
- * "Check status" automático: las relevantes del Canal (o las que están en Mis
- * licitaciones) que ya cerraron y todavía no tienen propuestas; y las que están
- * en Mis licitaciones sin adjudicar, cada pocos días, hasta que se adjudiquen.
+ * "Check status" automático: las del Canal de la línea de Dicec (o las que
+ * están en Mis licitaciones) que ya cerraron y todavía no tienen propuestas; y
+ * las de Mis licitaciones sin adjudicar, cada pocos días, hasta que se adjudiquen.
  */
 export async function competidoresCanalPendientes(db: Db, orgId: string, opts: { deadlineTs: number; max: number }): Promise<number> {
   const ahora = Date.now();
   const desde = new Date(ahora - DIAS_SEGUIMIENTO * 86400000).toISOString();
   const { data } = (await db
     .from("gov_tenders")
-    .select("id, raw, fecha_cierre, converted_tender_id, dropbox_folder_path, competidores, relevante")
+    .select("id, titulo, raw, fecha_cierre, converted_tender_id, dropbox_folder_path, competidores, relevante")
     .eq("org_id", orgId)
     .eq("tipo", TIPO_CANAL)
     .lt("fecha_cierre", new Date(ahora).toISOString())
     .gte("fecha_cierre", desde)
     .or("relevante.eq.true,converted_tender_id.not.is.null")
     .order("fecha_cierre", { ascending: false })
-    .limit(60)) as { data: (FilaCanal & { id: string; competidores: CompetidoresData | null })[] | null };
-  const toca = (data ?? []).filter((f) => tocaConsultarPropuestas(f, ahora));
+    .limit(60)) as { data: (FilaCanal & { id: string; titulo: string | null; competidores: CompetidoresData | null })[] | null };
+  const toca = (data ?? []).filter((f) => lineaDicec(f) && tocaConsultarPropuestas(f, ahora));
   let hechas = 0;
   for (const f of toca.slice(0, opts.max)) {
     if (Date.now() > opts.deadlineTs) break;
@@ -292,17 +309,26 @@ export async function competidoresCanalPendientes(db: Db, orgId: string, opts: {
   return hechas;
 }
 
-/** Historial de propuestas de las del Canal del rubro, para cotizar las abiertas. */
+/**
+ * Historial de propuestas de las del Canal de la línea de Dicec, para cotizar
+ * las abiertas. Solo esa línea: así los "frecuentes" son competidores reales.
+ */
 export async function historialCanal(db: Db, orgId: string): Promise<HistorialCanal> {
   const { data } = (await db
     .from("gov_tenders")
-    .select("num_proceso, titulo, fecha_cierre, competidores")
+    .select("num_proceso, titulo, fecha_cierre, competidores, raw, converted_tender_id")
     .eq("org_id", orgId)
     .eq("tipo", TIPO_CANAL)
     .not("competidores", "is", null)
     .order("fecha_cierre", { ascending: false })
-    .limit(200)) as { data: { num_proceso: string; titulo: string | null; fecha_cierre: string | null; competidores: CompetidoresData | null }[] | null };
+    .limit(200)) as {
+    data:
+      | { num_proceso: string; titulo: string | null; fecha_cierre: string | null; competidores: CompetidoresData | null; raw: unknown; converted_tender_id: string | null }[]
+      | null;
+  };
   return resumirHistorial(
-    (data ?? []).map((r) => ({ numero: r.num_proceso, titulo: r.titulo, cierre: r.fecha_cierre, proponentes: r.competidores?.proponentes ?? [] })),
+    (data ?? [])
+      .filter(lineaDicec)
+      .map((r) => ({ numero: r.num_proceso, titulo: r.titulo, cierre: r.fecha_cierre, proponentes: r.competidores?.proponentes ?? [] })),
   );
 }

@@ -12,6 +12,11 @@ import type { AddressInfo } from "node:net";
 
 const RES = readFileSync(join(process.cwd(), "tests/fixtures/acp-resultados.html"), "utf8");
 const DET = readFileSync(join(process.cwd(), "tests/fixtures/acp-detalle.html"), "utf8");
+// El detalle con dos anexos, escritos como los escribe el Canal (sin comillas).
+const DET_CON_ANEXOS = DET.replace(
+  "</body>",
+  '<p class="">Anexos</p> <u><a class="selectNumberAttachment" style="cursor:pointer;" data-anexos=215698-1>1</a></u>&nbsp; <u><a class="selectNumberAttachment" style="cursor:pointer;" data-anexos=215698-2>2</a></u></body>',
+);
 
 function pagina(n: number, total: number): string {
   // Cada página con números propios; la última sin "siguiente".
@@ -64,7 +69,7 @@ function servidor(opts: { paginas: number; bloquear?: boolean }) {
     if (url.pathname === "/sli/Licitaciones/LicitacionHeader") {
       if (ses) ses.buscada = ses.buscada ?? "detalle";
       if (ses) (ses as { detalle?: boolean }).detalle = true;
-      return res.writeHead(200).end(ses ? DET : "sin sesion");
+      return res.writeHead(200).end(ses ? DET_CON_ANEXOS : "sin sesion");
     }
     if (url.pathname === "/sli/Comunes/ObtenerACR" && req.method === "POST") {
       let cuerpo = "";
@@ -82,6 +87,12 @@ function servidor(opts: { paginas: number; bloquear?: boolean }) {
         );
       });
       return;
+    }
+    if (url.pathname === "/sli/Licitaciones/GetPliegoAttachment") {
+      const k = url.searchParams.get("rfqNumberAttachment");
+      if (!(ses as { detalle?: boolean } | undefined)?.detalle) return res.writeHead(200, { "Content-Type": "image/jpeg" }).end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      if (k === "215698-1") return res.writeHead(200, { "Content-Type": "application/pdf", "Content-Disposition": "inline; filename=215698-1.pdf" }).end("%PDF-1.7 anexo 1");
+      return res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": `inline; filename=${k}.xlsx` }).end("PK excel");
     }
     if (url.pathname.startsWith("/sli/Comunes/")) {
       // Como el real: la impresión sale suelta; el resto solo dentro de la
@@ -132,22 +143,49 @@ test("listarAbiertas: el bloqueo del firewall se reporta claro", async () => {
   });
 });
 
-test("bajarDocumentosAcp: abre el detalle en la sesión y baja solo lo que es PDF", async () => {
+test("bajarDocumentosAcp: abre el detalle en la sesión y baja pliegos, anexos e información adicional", async () => {
   await conServidor({ paginas: 1 }, async (visto) => {
     const { bajarDocumentosAcp } = await import("../src/lib/acp/sli");
-    const r = await bajarDocumentosAcp("/sli/LicitacionesBusqueda/RedirectLicitaciones?HeaderId=1494422&NumeroLicitacion=215698", "215698", "1494422");
-    assert.deepEqual(r.archivos.map((a) => a.nombre), [
+    const guardados = new Map<string, string>();
+    const r = await bajarDocumentosAcp(
+      "/sli/LicitacionesBusqueda/RedirectLicitaciones?HeaderId=1494422&NumeroLicitacion=215698",
+      "215698",
+      "1494422",
+      async (nombre, bytes) => {
+        guardados.set(nombre, new TextDecoder().decode(bytes));
+      },
+    );
+    assert.deepEqual(r.subidos, [
       "Licitacion 215698 - Impresion.pdf",
       "Pliego de cargos - Partes 1 y 2.pdf",
       "Pliego de cargos - Partes 3 y 4.pdf",
       "Texto completo de clausulas.pdf",
-      "Linea 1 - informacion adicional.pdf",
+      "Anexo 1.pdf",
+      "Anexo 2.xlsx",
+      "Informacion adicional por linea/Linea 01 - Soporte de TV interactiva.pdf",
     ]);
+    assert.deepEqual([...guardados.keys()], r.subidos, "cada archivo se guarda apenas llega");
     assert.deepEqual(r.omitidos, ["Instrucciones generales.pdf"]);
-    assert.match(new TextDecoder().decode(r.archivos[1].bytes), /ImpresionPliegoCargo_1_2\?po_header=1494422&p_rfq=215698/);
+    assert.match(guardados.get("Pliego de cargos - Partes 1 y 2.pdf") ?? "", /ImpresionPliegoCargo_1_2\?po_header=1494422&p_rfq=215698/);
+    assert.equal(guardados.get("Anexo 2.xlsx"), "PK excel", "un anexo que no es PDF también se baja, con su extensión");
     const iDetalle = visto.indexOf("GET /sli/Licitaciones/LicitacionHeader");
     const iPliego = visto.findIndex((v) => v.includes("ImpresionPliegoCargo_1_2"));
     assert.ok(iDetalle >= 0 && iDetalle < iPliego, "el detalle se abre antes de pedir los pliegos");
+  });
+});
+
+test("bajarDocumentosAcp: lo que no alcanza el tiempo queda como omitido", async () => {
+  await conServidor({ paginas: 1 }, async () => {
+    const { bajarDocumentosAcp } = await import("../src/lib/acp/sli");
+    const r = await bajarDocumentosAcp(
+      "/sli/LicitacionesBusqueda/RedirectLicitaciones?HeaderId=1494422&NumeroLicitacion=215698",
+      "215698",
+      "1494422",
+      async () => {},
+      { deadlineTs: Date.now() - 1 },
+    );
+    assert.deepEqual(r.subidos, []);
+    assert.ok(r.omitidos.length === 8 && r.omitidos.every((o) => o.endsWith("(no alcanzó el tiempo)")));
   });
 });
 

@@ -4,6 +4,7 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { anthropic, pickModel } from "@/lib/ai/client";
 import { listFolder, downloadFile } from "@/lib/dropbox/client";
+import { ordenParaLeer } from "./orden-docs";
 
 // Análisis de los DOCUMENTOS reales del pliego (los PDFs que el equipo pone en
 // la carpeta de Dropbox de la licitación). A diferencia del viejo "¿cumplimos?"
@@ -59,10 +60,7 @@ export async function analyzeTenderDocs(input: {
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "No se pudo leer la carpeta de Dropbox" };
   }
-  const files = entries
-    .filter((e) => e.tag === "file")
-    .filter((e) => /\.(pdf|png|jpe?g|webp)$/i.test(e.name))
-    .sort((a, b) => (/\.pdf$/i.test(b.name) ? 1 : 0) - (/\.pdf$/i.test(a.name) ? 1 : 0)); // PDFs primero
+  const files = ordenParaLeer(entries.filter((e) => e.tag === "file").filter((e) => /\.(pdf|png|jpe?g|webp)$/i.test(e.name)));
   if (files.length === 0) {
     return { ok: false, error: "La carpeta no tiene PDFs todavía. Sube los documentos del pliego a Dropbox y reintenta." };
   }
@@ -71,8 +69,9 @@ export async function analyzeTenderDocs(input: {
   let total = 0;
   let leidos = 0;
   for (const f of files) {
-    if (leidos >= MAX_FILES || total + f.size > MAX_TOTAL_BYTES) break;
-    if (f.size > MAX_FILE_BYTES) continue;
+    if (leidos >= MAX_FILES) break;
+    // Uno que no entra se salta; uno más chico de los que siguen puede entrar.
+    if (f.size > MAX_FILE_BYTES || total + f.size > MAX_TOTAL_BYTES) continue;
     let buf: Buffer;
     try {
       buf = await downloadFile(f.path);

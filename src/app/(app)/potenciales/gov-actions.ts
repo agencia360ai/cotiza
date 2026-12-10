@@ -544,13 +544,17 @@ export async function bajarPliegosCanal(govId: string): Promise<Result<{ subidos
   const carpeta = await createGovTenderFolder(govId);
   if ("error" in carpeta) return { error: carpeta.error };
   try {
-    const { archivos, omitidos } = await bajarDocumentosAcp(ruta, numero, headerId);
-    const subidos: string[] = [];
-    for (const a of archivos) {
-      // overwrite: volver a bajarlos reemplaza, no acumula "(1)", "(2)".
-      await uploadFile(`${carpeta.data.path}/${a.nombre}`, a.bytes, { overwrite: true });
-      subidos.push(a.nombre);
-    }
+    // overwrite: volver a bajarlos reemplaza, no acumula "(1)", "(2)". El
+    // tope deja margen dentro de los 300s de la función con anexos de ~10 MB.
+    const { subidos, omitidos } = await bajarDocumentosAcp(
+      ruta,
+      numero,
+      headerId,
+      async (nombre, bytes) => {
+        await uploadFile(`${carpeta.data.path}/${nombre}`, bytes, { overwrite: true });
+      },
+      { deadlineTs: Date.now() + 230_000 },
+    );
     if (subidos.length === 0) return { error: "El Canal no entregó ningún pliego para esta licitación. Ábrela en su sitio para revisarla." };
     revalidatePath("/potenciales");
     return { ok: true, data: { subidos, omitidos, folderUrl: carpeta.data.url } };

@@ -2648,9 +2648,20 @@ function GovLicitacionPanel({
       const r = await bajarPliegosCanal(g.govId);
       if ("error" in r) setErr(r.error);
       else {
+        const s = r.data.subidos;
+        const anexos = s.filter((n) => n.startsWith("Anexo ")).length;
+        const lineas = s.filter((n) => n.startsWith("Informacion adicional por linea/")).length;
+        const partes = [
+          `${s.length - anexos - lineas} del pliego`,
+          anexos ? `${anexos} anexo${anexos === 1 ? "" : "s"}` : null,
+          lineas ? `la información adicional de ${lineas} línea${lineas === 1 ? "" : "s"} (subcarpeta "Informacion adicional por linea")` : null,
+        ].filter(Boolean);
+        const sinTiempo = r.data.omitidos.filter((o) => o.endsWith("(no alcanzó el tiempo)")).length;
+        const noPublica = r.data.omitidos.filter((o) => !o.endsWith("(no alcanzó el tiempo)")).map((o) => o.split("/").pop());
         setPliegosMsg(
-          `${r.data.subidos.length} PDF en la carpeta: ${r.data.subidos.join(", ")}.` +
-            (r.data.omitidos.length ? ` El Canal no publica: ${r.data.omitidos.join(", ")}.` : ""),
+          `${s.length} archivos en la carpeta: ${partes.join(", ")}.` +
+            (noPublica.length ? ` El Canal no publica: ${noPublica.join(", ")}.` : "") +
+            (sinTiempo ? ` Faltaron ${sinTiempo} por tiempo: vuelve a tocar el botón.` : ""),
         );
         if (r.data.folderUrl && !g.dropboxFolderUrl) setGov({ ...g, dropboxFolderUrl: r.data.folderUrl });
       }

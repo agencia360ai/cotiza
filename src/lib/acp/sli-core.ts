@@ -48,6 +48,8 @@ export type DetalleAcp = {
   terminosEntrega: string | null;
   terminosPago: string | null;
   lineas: LineaAcp[];
+  /** Claves de los anexos del panel "Pliegos" ("215013-1", "215013-2"…). */
+  anexos: string[];
 };
 
 // ── Texto ───────────────────────────────────────────────────────────────────
@@ -191,8 +193,12 @@ export function parseDetalle(html: string): DetalleAcp {
     const ini = m.index ?? 0;
     const fin = k + 1 < marcas.length ? (marcas[k + 1].index ?? html.length) : html.length;
     const bloque = html.slice(ini, fin);
+    // El SLI escribe los atributos con comillas dobles, simples o sin comillas
+    // según la licitación (data-poline=4004413 data-linedesc='…').
+    const ld = bloque.match(/data-linedesc=(?:"([^"]*)"|'([^']*)')/i);
     const desc =
-      bloque.match(/data-linedesc="([^"]*)"/i)?.[1] ??
+      ld?.[1] ??
+      ld?.[2] ??
       bloque.match(/<div class="col-lg-12 col-md-12 col-sm-12 col-xs-12">\s*([^<]+?)\s*<\/div>/i)?.[1] ??
       "";
     const cantidad = bloque.match(/<div class="col-lg-1 col-md-2 col-sm-2 col-xs-2 text-right">\s*([\d.,]+)\s*</i)?.[1];
@@ -202,9 +208,17 @@ export function parseDetalle(html: string): DetalleAcp {
       unidad: nulo(textoDe(bloque.match(/<div class="col-lg-2 col-md-2 col-sm-2 col-xs-2">([\s\S]*?)<\/div>/i)?.[1] ?? "")),
       cantidad: cantidad ? Number(cantidad.replace(/,/g, "")) : null,
       categoria: nulo(textoDe(bloque.match(/<div class="col-lg-3 col-md-2 col-sm-2 hidden-xs"[^>]*>([\s\S]*?)<\/div>/i)?.[1] ?? "")),
-      poLinea: bloque.match(/data-poline="(\d+)"/i)?.[1] ?? null,
+      poLinea: bloque.match(/data-poline=["']?(\d+)/i)?.[1] ?? null,
     });
   });
+
+  const anexos = [
+    ...new Set(
+      [...html.matchAll(/<a\b[^>]*class=["']?selectNumberAttachment\b[^>]*>/gi)]
+        .map((a) => a[0].match(/data-anexos=["']?([\w-]+)/i)?.[1])
+        .filter((k): k is string => !!k),
+    ),
+  ];
 
   return {
     numero,
@@ -222,11 +236,25 @@ export function parseDetalle(html: string): DetalleAcp {
     terminosEntrega: valorDe(html, "Términos de entrega"),
     terminosPago: valorDe(html, "Términos de pago"),
     lineas,
+    anexos,
   };
 }
 
 /** Categorías de compra del SLI que son del rubro de Dicec por sí solas. */
 export const CATEGORIAS_DICEC = ["Refrigeration"];
+
+const RE_LINEA_DICEC =
+  /aire acondicionado|\ba\/a\b|refrigeraci|chillers?\b|enfriadoras?\b|hvac|climatizaci|\bductos?\b|(unidad(es)?|equipos?) condensadora|manejadoras? de aire|fan ?coils?|\bsplits?\b|torres? de enfriamiento|agua helada|ventilaci[oó]n mec[aá]nica/i;
+
+/**
+ * ¿Es de la línea en la que compite Dicec (A/A, refrigeración)? Más estricto
+ * que "relevante", que también marca cosas vecinas (aislamiento térmico,
+ * herramientas de la planta de agua fría) donde se presentan suplidores
+ * industriales, no competidores de Dicec.
+ */
+export function esLineaDicec(f: { titulo: string | null; categoriaDicec?: string | null; enMisLicitaciones?: boolean }): boolean {
+  return !!f.enMisLicitaciones || !!f.categoriaDicec || RE_LINEA_DICEC.test(f.titulo ?? "");
+}
 
 /**
  * El detalle del Canal en la forma que ya muestra Licitaciones (la del pliego
@@ -251,16 +279,35 @@ export function detalleParaLicitaciones(d: DetalleAcp, at: string) {
 /** El número con el que se guarda en Licitaciones: no choca con los de PanamaCompra. */
 export const numeroLicitaciones = (numero: string) => `ACP-${numero}`;
 
-export type DocumentoAcp = { nombre: string; ruta: string };
+/**
+ * nombre puede llevar una subcarpeta ("Informacion adicional por linea/…").
+ * Un anexo va sin extensión: la pone el archivo que entrega el Canal (puede
+ * ser PDF, Excel, plano…).
+ */
+export type DocumentoAcp = { nombre: string; ruta: string; anexo?: boolean };
+
+export const CARPETA_INFO_LINEAS = "Informacion adicional por linea";
+const MAX_LINEAS_INFO = 40;
+
+/** "Unidad Manejadora UM-704 3N, según especificaciones técnicas del Anexo 1." → "Unidad Manejadora UM-704 3N" */
+function nombreDeLinea(desc: string, max = 60): string {
+  let s = desc
+    .split(/,?\s+seg[uú]n\b/i)[0]
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (s.length > max) s = s.slice(0, max).replace(/\s+\S*$/, "");
+  return s.replace(/[ .,;]+$/, "");
+}
 
 /**
- * Los documentos de una licitación en el SLI. Salen de los mismos enlaces que
- * abren los botones del detalle ("Pliego de cargos: Parte 1 y 2", etc.). La
- * impresión de la licitación se puede pedir suelta; los pliegos solo responden
- * dentro de la sesión que abrió el detalle (si no, devuelven una imagen de
- * "File not found").
+ * Los documentos de una licitación en el SLI, los mismos que abre el detalle:
+ * los botones del panel "Pliegos", sus anexos (1, 2, 3…) y la "Información
+ * adicional" de cada línea. La impresión de la licitación se puede pedir
+ * suelta; el resto solo responde dentro de la sesión que abrió el detalle (si
+ * no, devuelve una imagen de "File not found").
  */
-export function documentosAcp(numero: string, headerId: string, lineas: LineaAcp[] = []): DocumentoAcp[] {
+export function documentosAcp(numero: string, headerId: string, lineas: LineaAcp[] = [], anexos: string[] = []): DocumentoAcp[] {
   const n = encodeURIComponent(numero);
   const h = encodeURIComponent(headerId);
   return [
@@ -269,14 +316,38 @@ export function documentosAcp(numero: string, headerId: string, lineas: LineaAcp
     { nombre: "Pliego de cargos - Partes 3 y 4.pdf", ruta: `/sli/Comunes/ImpresionPliegoCargo_3_4?p_rfq=${n}` },
     { nombre: "Texto completo de clausulas.pdf", ruta: "/sli/Comunes/GetPliegoUnico" },
     { nombre: "Instrucciones generales.pdf", ruta: `/sli/Comunes/ImpresionIntruccionesGenerales?po_header=${h}&p_rfq=${n}` },
+    ...anexos.map((k) => ({
+      nombre: `Anexo ${k.split("-").pop()}`,
+      ruta: `/sli/Licitaciones/GetPliegoAttachment?rfqNumberAttachment=${encodeURIComponent(k)}`,
+      anexo: true,
+    })),
     ...lineas
       .filter((l) => l.poLinea)
-      .slice(0, 15)
+      .slice(0, MAX_LINEAS_INFO)
       .map((l) => ({
-        nombre: `Linea ${l.linea} - informacion adicional.pdf`,
+        nombre: `${CARPETA_INFO_LINEAS}/Linea ${String(l.linea).padStart(2, "0")}${nombreDeLinea(l.descripcion) ? ` - ${nombreDeLinea(l.descripcion)}` : ""}.pdf`,
         ruta: `/sli/Comunes/ImpresionInformacionAdicional?po_lineid=${encodeURIComponent(l.poLinea!)}`,
       })),
   ];
+}
+
+/** La extensión del archivo que entregó el Canal ("inline; filename=215013-2.pdf"), o la que sugiere su tipo. */
+export function extensionAcp(disposicion: string | null, tipo: string | null): string {
+  const nombre = disposicion?.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i)?.[1];
+  const ext = nombre?.match(/\.([A-Za-z0-9]{1,5})$/)?.[1];
+  if (ext) return `.${ext.toLowerCase()}`;
+  const porTipo: Record<string, string> = {
+    "application/pdf": ".pdf",
+    "application/zip": ".zip",
+    "application/x-zip-compressed": ".zip",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/msword": ".doc",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+  };
+  return porTipo[(tipo ?? "").split(";")[0].trim().toLowerCase()] ?? ".pdf";
 }
 
 /** ¿Los bytes son un PDF? El SLI responde 200 con una imagen cuando no encuentra el documento. */

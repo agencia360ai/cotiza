@@ -4,6 +4,7 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { anthropic, pickModel } from "@/lib/ai/client";
 import { listFolder, downloadFile } from "@/lib/dropbox/client";
+import { ordenParaLeer } from "./orden-docs";
 
 // Ensamblador de "documentos a someter": lee los PDFs del pliego (los que ya se
 // bajaron a la carpeta de Dropbox) y saca la LISTA de documentos que DICEC tiene
@@ -76,10 +77,7 @@ export async function extractRequiredDocs(input: {
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "No se pudo leer la carpeta de Dropbox" };
   }
-  const files = entries
-    .filter((e) => e.tag === "file")
-    .filter((e) => /\.(pdf|png|jpe?g|webp)$/i.test(e.name))
-    .sort((a, b) => (/\.pdf$/i.test(b.name) ? 1 : 0) - (/\.pdf$/i.test(a.name) ? 1 : 0));
+  const files = ordenParaLeer(entries.filter((e) => e.tag === "file").filter((e) => /\.(pdf|png|jpe?g|webp)$/i.test(e.name)));
   if (files.length === 0) {
     return { ok: false, error: "La carpeta no tiene documentos todavía. Baja primero los documentos del pliego." };
   }
@@ -88,8 +86,9 @@ export async function extractRequiredDocs(input: {
   let total = 0;
   let leidos = 0;
   for (const f of files) {
-    if (leidos >= MAX_FILES || total + f.size > MAX_TOTAL_BYTES) break;
-    if (f.size > MAX_FILE_BYTES) continue;
+    if (leidos >= MAX_FILES) break;
+    // Uno que no entra se salta; uno más chico de los que siguen puede entrar.
+    if (f.size > MAX_FILE_BYTES || total + f.size > MAX_TOTAL_BYTES) continue;
     let buf: Buffer;
     try {
       buf = await downloadFile(f.path);

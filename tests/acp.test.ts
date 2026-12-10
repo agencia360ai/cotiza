@@ -118,6 +118,43 @@ test("documentosAcp: los enlaces de los botones del detalle, con la información
     ],
   );
   assert.ok(docs.every((x) => x.nombre.endsWith(".pdf")));
+  assert.equal(docs[5].nombre, "Informacion adicional por linea/Linea 01 - Soporte de TV interactiva.pdf");
+  assert.deepEqual(d.anexos, [], "sin anexos el panel solo trae el título oculto");
+});
+
+const DET_ANEXOS = readFileSync(join(process.cwd(), "tests/fixtures/acp-detalle-anexos.html"), "utf8");
+
+test("parseDetalle + documentosAcp: anexos y atributos sin comillas (ACP-215013, real)", () => {
+  const d = parseDetalle(DET_ANEXOS);
+  assert.deepEqual(d.anexos, ["215013-1", "215013-2", "215013-3", "215013-4"]);
+  assert.deepEqual(
+    d.lineas.map((l) => [l.linea, l.poLinea, l.descripcion]),
+    [
+      [1, "4004413", "Unidad Manejadora de Agua Fría UM-704 3N, según especificaciones técnicas del Anexo 1."],
+      [2, "4004414", "Unidad Manejadora de Agua Fría UM-704 10N, según especificaciones técnicas del Anexo 1."],
+    ],
+  );
+  const docs = documentosAcp("215013", "1409981", d.lineas, d.anexos);
+  assert.deepEqual(
+    docs.slice(5).map((x) => [x.nombre, x.ruta, !!x.anexo]),
+    [
+      ["Anexo 1", "/sli/Licitaciones/GetPliegoAttachment?rfqNumberAttachment=215013-1", true],
+      ["Anexo 2", "/sli/Licitaciones/GetPliegoAttachment?rfqNumberAttachment=215013-2", true],
+      ["Anexo 3", "/sli/Licitaciones/GetPliegoAttachment?rfqNumberAttachment=215013-3", true],
+      ["Anexo 4", "/sli/Licitaciones/GetPliegoAttachment?rfqNumberAttachment=215013-4", true],
+      ["Informacion adicional por linea/Linea 01 - Unidad Manejadora de Agua Fría UM-704 3N.pdf", "/sli/Comunes/ImpresionInformacionAdicional?po_lineid=4004413", false],
+      ["Informacion adicional por linea/Linea 02 - Unidad Manejadora de Agua Fría UM-704 10N.pdf", "/sli/Comunes/ImpresionInformacionAdicional?po_lineid=4004414", false],
+    ],
+  );
+});
+
+import { extensionAcp } from "../src/lib/acp/sli-core";
+
+test("extensionAcp: del nombre que manda el Canal, o del tipo", () => {
+  assert.equal(extensionAcp("inline; filename=215013-2.pdf", "application/pdf"), ".pdf");
+  assert.equal(extensionAcp('attachment; filename="215013-3.XLSX"', "application/octet-stream"), ".xlsx");
+  assert.equal(extensionAcp(null, "application/zip"), ".zip");
+  assert.equal(extensionAcp(null, null), ".pdf");
 });
 
 test("esPdf: el SLI responde una imagen cuando el documento no existe", () => {
@@ -222,7 +259,29 @@ test("resumirHistorial: dos propuestas de la misma empresa en una licitación cu
   assert.equal(h.licitaciones[0].oferentes, 2, "oferentes = empresas distintas");
 });
 
-import { tocaConsultarPropuestas } from "../src/lib/acp/sli-core";
+import { esLineaDicec, tocaConsultarPropuestas } from "../src/lib/acp/sli-core";
+
+test("esLineaDicec: A/A y refrigeración sí; lo vecino que marca la IA no", () => {
+  const si = [
+    "SUMINISTRO DE UNIDADES DE AIRE ACONDICIONADO PARA EL EDIFICIO 704, BALBOA",
+    "MANTENIMIENTO DE CHILLERS DE LA PLANTA",
+    "REPARACIÓN DE SISTEMA DE REFRIGERACIÓN",
+    "LIMPIEZA DE DUCTOS DEL EDIFICIO 101",
+    "UNIDADES MANEJADORAS DE AIRE",
+    "REEMPLAZO DE A/A TIPO SPLIT",
+  ];
+  const no = [
+    "ACCESORIOS DE FIJACIÓN PARA MANTAS DE AISLAMIENTO TÉRMICO",
+    "MATERIALES PARA AISLAMIENTO TÉRMICO",
+    "COMPRA DE SUMINISTRO DE EQUIPO DE ALINEADOR LASER DE EJES PARA USO DE LA PLANTA DE AGUA FRIA Y OTROS EDIFICIOS.",
+    "TV INTERACTIVA Y SOPORTE DE TV - INI",
+    "PRODUCTOS DE LIMPIEZA",
+  ];
+  for (const t of si) assert.equal(esLineaDicec({ titulo: t }), true, t);
+  for (const t of no) assert.equal(esLineaDicec({ titulo: t }), false, t);
+  assert.equal(esLineaDicec({ titulo: "ADQUISICIÓN DE REPUESTOS", categoriaDicec: "Refrigeration" }), true, "categoría del Canal");
+  assert.equal(esLineaDicec({ titulo: "MATERIALES PARA AISLAMIENTO TÉRMICO", enMisLicitaciones: true }), true, "si Dicec participa, cuenta");
+});
 
 test("tocaConsultarPropuestas: sin propuestas sí; en Mis licitaciones sin adjudicar, cada 3 días", () => {
   const ahora = Date.parse("2026-12-20T12:00:00Z");
@@ -233,4 +292,28 @@ test("tocaConsultarPropuestas: sin propuestas sí; en Mis licitaciones sin adjud
   assert.equal(tocaConsultarPropuestas({ converted_tender_id: "t", competidores: { at: hace(1), proponentes: [{ extra: null }] } }, ahora), false);
   assert.equal(tocaConsultarPropuestas({ converted_tender_id: "t", competidores: { at: hace(4), proponentes: [{ extra: null }] } }, ahora), true);
   assert.equal(tocaConsultarPropuestas({ converted_tender_id: "t", competidores: { at: hace(9), proponentes: [{ extra: "Adjudicado" }] } }, ahora), false, "adjudicada: no se mira más");
+});
+
+import { ordenParaLeer } from "../src/lib/panamacompra/orden-docs";
+
+test("ordenParaLeer: PDFs del pliego primero, después anexos y planos, al final imágenes", () => {
+  const n = (name: string) => ({ name });
+  const orden = ordenParaLeer([
+    n("Anexo 2.pdf"),
+    n("foto.jpg"),
+    n("Licitacion 215013 - Impresion.pdf"),
+    n("Anexo 1.pdf"),
+    n("Pliego de cargos - Partes 1 y 2.pdf"),
+    n("Texto completo de clausulas.pdf"),
+    n("Instrucciones generales.pdf"),
+  ]).map((f) => f.name);
+  assert.deepEqual(orden, [
+    "Licitacion 215013 - Impresion.pdf",
+    "Pliego de cargos - Partes 1 y 2.pdf",
+    "Texto completo de clausulas.pdf",
+    "Instrucciones generales.pdf",
+    "Anexo 2.pdf",
+    "Anexo 1.pdf",
+    "foto.jpg",
+  ]);
 });
