@@ -36,3 +36,18 @@ export function tonoConciliacion(dias: number | null): "ok" | "vieja" | "muy-vie
   if (dias === null) return null;
   return dias <= 45 ? "ok" : dias <= 75 ? "vieja" : "muy-vieja";
 }
+
+/** "Banistmo - Cta. Corriente" → "Banistmo": en la pantalla el tipo ya va aparte. */
+export const nombreCorto = (nombre: string) => nombre.replace(/\s*-\s*cta\.?\s*(corriente|de ahorros?)$/i, "").trim() || nombre;
+
+/** Qué tan al día está un saldo del banco: de hoy o ayer, de esta semana, o más viejo. */
+export function tonoSaldo(dias: number | null): "al-dia" | "semana" | "viejo" | null {
+  if (dias === null) return null;
+  return dias <= 1 ? "al-dia" : dias <= 7 ? "semana" : "viejo";
+}
+
+/** "Banistmo", "Banistmo y Banco Aliado", "Banistmo, Banco Aliado y Banco General". */
+export function enLista(nombres: string[]): string {
+  if (nombres.length <= 1) return nombres[0] ?? "";
+  return `${nombres.slice(0, -1).join(", ")} y ${nombres[nombres.length - 1]}`;
+}

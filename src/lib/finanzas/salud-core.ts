@@ -1,12 +1,13 @@
 // Los números de Salud financiera. Todo puro: recibe lo que ya se leyó de
-// QuickBooks y de los bancos, y devuelve lo que se muestra.
+// los bancos y de QuickBooks, y devuelve lo que se muestra.
 //
-// Tres capas por cuenta que nunca se mezclan sin decirlo:
-//   - banco: lo que dice el banco, de un archivo que se sube (tiempo real);
-//   - última conciliación: el saldo del estado de cuenta con el que se cuadró;
-//   - libros: el saldo de la cuenta en QuickBooks.
-// Para los totales de "hoy" se usa el dato del banco si es reciente, y si no,
-// el de libros; cada cuenta dice de cuál salió.
+// El chequeo de salud sale SOLO del banco: la captura de la banca en línea que
+// se sube, o el estado de cuenta de la última conciliación, lo más reciente de
+// los dos. Los libros de QuickBooks no entran en ningún total: suelen decir
+// otro monto (movimientos sin registrar) y mezclarlos daba un disponible que
+// no existía. Un saldo viejo se sigue usando, con su fecha a la vista; una
+// cuenta sin ningún dato del banco queda fuera de los totales y se avisa.
+// Los libros se muestran aparte, en el reporte de QuickBooks.
 
 import type { AgingCxP, ConciliacionLeida, CuentaBanco, LibroCuenta, Movimiento, Pendiente } from "./reportes-core";
 
@@ -272,7 +273,7 @@ export function seguimientoBanco(saldos: (SaldoBanco & { creado?: string })[], s
     });
 }
 
-// ── Capas por cuenta ────────────────────────────────────────────────────────
+// ── El banco, por cuenta ────────────────────────────────────────────────────
 
 export type SaldoBanco = { id?: string; fecha: string; saldo: number; disponible: number | null; limite: number | null; archivo?: string | null };
 export type Conciliacion = {
@@ -283,8 +284,46 @@ export type Conciliacion = {
   fuente: "quickbooks" | "reporte" | "manual";
 };
 
-/** Hasta cuántos días un saldo subido del banco se usa como el dato de hoy. */
+/** Desde cuántos días un saldo del banco se marca como desactualizado. Se sigue usando: es lo último que dijo el banco. */
 export const DIAS_BANCO_FRESCO = 7;
+
+export type OrigenBanco = "captura" | "conciliacion";
+/** Un saldo que dijo el banco en una fecha: una captura subida o el corte de una conciliación. */
+export type PuntoBanco = { fecha: string; saldo: number; disponible: number | null; origen: OrigenBanco };
+
+/**
+ * Todo lo que se sabe del banco de una cuenta, del más viejo al más nuevo. Un
+ * día con captura y conciliación: la captura. Varias capturas el mismo día: la
+ * última que se subió.
+ */
+export function historiaBanco(saldos: (SaldoBanco & { creado?: string })[], conciliaciones: Conciliacion[] = []): PuntoBanco[] {
+  const porDia = new Map<string, PuntoBanco & { creado: string }>();
+  for (const c of conciliaciones) {
+    porDia.set(c.fechaCorte, { fecha: c.fechaCorte, saldo: c.saldoEstado, disponible: null, origen: "conciliacion", creado: "" });
+  }
+  for (const s of saldos) {
+    const ya = porDia.get(s.fecha);
+    if (!ya || ya.origen === "conciliacion" || (s.creado ?? "") > ya.creado) {
+      porDia.set(s.fecha, { fecha: s.fecha, saldo: s.saldo, disponible: s.disponible, origen: "captura", creado: s.creado ?? "" });
+    }
+  }
+  return [...porDia.values()]
+    .sort((a, b) => a.fecha.localeCompare(b.fecha))
+    .map((p) => ({ fecha: p.fecha, saldo: p.saldo, disponible: p.disponible, origen: p.origen }));
+}
+
+/**
+ * Lo que se puede usar de una cuenta con ese saldo. Con sobregiro y límite
+ * conocido es SIEMPRE límite + saldo: el "disponible" del banco no sirve para
+ * esto (Banco Aliado muestra ahí el mismo saldo, sin la línea). Sin límite, el
+ * del banco vale solo si incluye una línea (es mayor que el saldo). En una
+ * corriente, el del banco gana: descuenta lo retenido.
+ */
+export function disponibleDe(tipo: TipoCuenta, limite: number | null, saldo: number, delBanco: number | null): number {
+  if (tipo === "sobregiro" && limite !== null) return r2(limite + saldo);
+  if (delBanco !== null && (tipo !== "sobregiro" || delBanco > saldo)) return r2(delBanco);
+  return r2(saldo);
+}
 
 export type VistaCuenta = {
   id: string;
@@ -294,15 +333,18 @@ export type VistaCuenta = {
   visible: boolean;
   orden: number;
   limite: number | null;
-  libros: number;
-  banco: SaldoBanco | null;
+  banco: SaldoBanco | null; // la última captura subida
   diasBanco: number | null;
   conciliacion: Conciliacion | null;
   diasConciliacion: number | null;
-  hoy: number;
-  fuente: "banco" | "libros";
-  disponible: number;
+  /** El dato del banco que manda: la captura o la conciliación, lo más reciente. null = nunca se subió nada. */
+  dato: PuntoBanco | null;
+  diasDato: number | null;
+  saldo: number | null; // según el banco
+  disponible: number | null;
   usoLinea: number | null; // 0..1 (o más si se pasó del límite), solo con sobregiro y límite conocido
+  /** QuickBooks. No entra en ningún total: es para el reporte aparte. */
+  libros: number;
   diferencia: number | null; // banco − libros
 };
 
@@ -313,19 +355,10 @@ export function vistaCuenta(
   conciliacion: Conciliacion | null,
   hoy: string,
 ): VistaCuenta {
-  const diasBanco = banco ? Math.max(0, diasEntre(banco.fecha, hoy)) : null;
-  const fresco = banco !== null && diasBanco !== null && diasBanco <= DIAS_BANCO_FRESCO;
-  const saldoHoy = fresco ? banco!.saldo : c.saldoLibros;
+  const historia = historiaBanco(banco ? [banco] : [], conciliacion ? [conciliacion] : []);
+  const dato = historia[historia.length - 1] ?? null;
   const limite = cfg.limite ?? (cfg.tipo === "sobregiro" ? banco?.limite ?? null : null);
-  // Con sobregiro y límite conocido, lo disponible es SIEMPRE límite + saldo.
-  // El "disponible" del banco no sirve para esto: Banco Aliado muestra ahí el
-  // mismo saldo, sin la línea, y pasaba por encima del límite configurado.
-  // Sin límite, el del banco vale solo si incluye una línea (es mayor que el
-  // saldo). En una corriente, el del banco gana: descuenta lo retenido.
-  let disponible: number;
-  if (cfg.tipo === "sobregiro" && limite !== null) disponible = limite + saldoHoy;
-  else if (fresco && banco!.disponible !== null && (cfg.tipo !== "sobregiro" || banco!.disponible > saldoHoy)) disponible = banco!.disponible;
-  else disponible = saldoHoy;
+  const saldo = dato ? r2(dato.saldo) : null;
   return {
     id: c.id,
     nombre: c.nombre,
@@ -334,54 +367,110 @@ export function vistaCuenta(
     visible: cfg.visible,
     orden: cfg.orden,
     limite,
-    libros: c.saldoLibros,
     banco,
-    diasBanco,
+    diasBanco: banco ? Math.max(0, diasEntre(banco.fecha, hoy)) : null,
     conciliacion,
     diasConciliacion: conciliacion ? Math.max(0, diasEntre(conciliacion.fechaCorte, hoy)) : null,
-    hoy: r2(saldoHoy),
-    fuente: fresco ? "banco" : "libros",
-    disponible: r2(disponible),
-    usoLinea: cfg.tipo === "sobregiro" && limite ? r2(Math.max(0, -saldoHoy) / limite) : null,
-    diferencia: banco ? r2(banco.saldo - c.saldoLibros) : null,
+    dato,
+    diasDato: dato ? Math.max(0, diasEntre(dato.fecha, hoy)) : null,
+    saldo,
+    disponible: dato ? disponibleDe(cfg.tipo, limite, dato.saldo, dato.disponible) : null,
+    usoLinea: saldo !== null && cfg.tipo === "sobregiro" && limite ? r2(Math.max(0, -saldo) / limite) : null,
+    libros: c.saldoLibros,
+    diferencia: saldo !== null ? r2(saldo - c.saldoLibros) : null,
   };
 }
 
 export type Liquidez = {
-  efectivo: number; // suma de saldos de las operativas (un sobregiro resta)
-  disponible: number; // lo que se puede usar hoy, con la línea de sobregiro libre
+  efectivo: number; // suma de los saldos del banco de las operativas (un sobregiro resta)
+  aFavor: number; // solo los saldos positivos
+  disponible: number; // lo que se puede usar, con la línea de sobregiro libre
   linea: number; // límites de sobregiro sumados
   lineaUsada: number;
   reservas: number; // inversiones
   otras: number;
   sinLimite: string[]; // cuentas con sobregiro sin límite configurado
-  deBanco: number; // cuántas operativas usan el dato del banco
   operativas: number;
+  conDato: number; // operativas con algún saldo del banco: las que entran en los totales
+  sinDato: string[]; // operativas sin ningún saldo del banco: no suman
+  viejas: { nombre: string; dias: number }[]; // con saldo de más de DIAS_BANCO_FRESCO días
+  desde: string | null; // la fecha del saldo más viejo que entra en los totales
 };
 
 export function liquidez(cuentas: VistaCuenta[]): Liquidez {
-  const l: Liquidez = { efectivo: 0, disponible: 0, linea: 0, lineaUsada: 0, reservas: 0, otras: 0, sinLimite: [], deBanco: 0, operativas: 0 };
+  const l: Liquidez = {
+    efectivo: 0,
+    aFavor: 0,
+    disponible: 0,
+    linea: 0,
+    lineaUsada: 0,
+    reservas: 0,
+    otras: 0,
+    sinLimite: [],
+    operativas: 0,
+    conDato: 0,
+    sinDato: [],
+    viejas: [],
+    desde: null,
+  };
   for (const c of cuentas) {
     if (!c.visible) continue;
     if (c.tipo === "inversion") {
-      l.reservas = r2(l.reservas + c.hoy);
+      l.reservas = r2(l.reservas + (c.saldo ?? 0));
       continue;
     }
     if (c.tipo === "otra") {
-      l.otras = r2(l.otras + c.hoy);
+      l.otras = r2(l.otras + (c.saldo ?? 0));
       continue;
     }
     l.operativas++;
-    if (c.fuente === "banco") l.deBanco++;
-    l.efectivo = r2(l.efectivo + c.hoy);
+    if (c.saldo === null || c.disponible === null || !c.dato) {
+      l.sinDato.push(c.nombre);
+      continue;
+    }
+    l.conDato++;
+    if ((c.diasDato ?? 0) > DIAS_BANCO_FRESCO) l.viejas.push({ nombre: c.nombre, dias: c.diasDato ?? 0 });
+    if (l.desde === null || c.dato.fecha < l.desde) l.desde = c.dato.fecha;
+    l.efectivo = r2(l.efectivo + c.saldo);
+    l.aFavor = r2(l.aFavor + Math.max(0, c.saldo));
     l.disponible = r2(l.disponible + c.disponible);
     if (c.tipo === "sobregiro") {
       if (c.limite) l.linea = r2(l.linea + c.limite);
       else l.sinLimite.push(c.nombre);
-      l.lineaUsada = r2(l.lineaUsada + Math.max(0, -c.hoy));
+      l.lineaUsada = r2(l.lineaUsada + Math.max(0, -c.saldo));
     }
   }
   return l;
+}
+
+export type PuntoEvolucion = { fecha: string; disponible: number; saldo: number };
+
+/**
+ * Lo disponible y el saldo sumados en cada fecha en que algún banco dijo algo,
+ * arrastrando el último saldo conocido de las demás cuentas. Arranca el primer
+ * día en que todas las cuentas con historia tienen un dato: antes, la suma
+ * sería de solo una parte.
+ */
+export function evolucionBancos(
+  cuentas: { id: string; tipo: TipoCuenta; limite: number | null }[],
+  historias: Record<string, PuntoBanco[]>,
+): PuntoEvolucion[] {
+  const con = cuentas.filter((c) => (historias[c.id]?.length ?? 0) > 0);
+  if (con.length === 0) return [];
+  const arranque = con.map((c) => historias[c.id][0].fecha).sort().pop()!;
+  const fechas = [...new Set(con.flatMap((c) => historias[c.id].map((p) => p.fecha)))].filter((f) => f >= arranque).sort();
+  return fechas.map((fecha) => {
+    let disponible = 0;
+    let saldo = 0;
+    for (const c of con) {
+      const h = historias[c.id];
+      let p = h[0];
+      for (const x of h) if (x.fecha <= fecha) p = x;
+      saldo += p.saldo;
+      disponible += disponibleDe(c.tipo, c.limite, p.saldo, p.disponible);
+    }
+    return { fecha, disponible: r2(disponible), saldo: r2(saldo) };
+  });
 }
 
 /** Meses que alcanza lo disponible al ritmo de salida de los últimos meses. */

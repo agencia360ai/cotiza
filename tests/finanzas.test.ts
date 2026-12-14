@@ -11,6 +11,9 @@ import {
   type Pendiente,
 } from "../src/lib/finanzas/reportes-core";
 import {
+  disponibleDe,
+  evolucionBancos,
+  historiaBanco,
   liquidez,
   mesesDeCobertura,
   normalizarFoto,
@@ -151,19 +154,53 @@ test("tipoSugerido: inversión, caja y sobregiro por nombre y saldos", () => {
 
 const cfg = (tipo: ConfigCuenta["tipo"], limite: number | null = null): ConfigCuenta => ({ tipo, limite, visible: true, orden: 0 });
 
-test("vistaCuenta: el saldo del banco reciente manda; uno viejo no", () => {
+test("vistaCuenta: manda el banco, aunque el saldo sea viejo; los libros nunca", () => {
   const banistmo = CUENTAS.find((c) => c.id === "85")!;
   const v = vistaCuenta(banistmo, cfg("sobregiro", 100000), { fecha: "2026-12-03", saldo: -52000, disponible: null, limite: null }, null, "2026-12-04");
-  assert.equal(v.fuente, "banco");
-  assert.equal(v.hoy, -52000);
+  assert.equal(v.dato?.origen, "captura");
+  assert.equal(v.saldo, -52000);
   assert.equal(v.disponible, 48000);
   assert.equal(v.usoLinea, 0.52);
-  assert.equal(v.diferencia, -52000 - -36568.11);
+  assert.equal(v.diasDato, 1);
+  assert.equal(v.diferencia, -52000 - -36568.11, "la diferencia con libros queda para el reporte de QuickBooks");
 
+  // Antes, con más de 7 días caía a libros (−36,568) y mostraba un disponible que no existía.
   const viejo = vistaCuenta(banistmo, cfg("sobregiro", 100000), { fecha: "2026-11-01", saldo: -52000, disponible: null, limite: null }, null, "2026-12-04");
-  assert.equal(viejo.fuente, "libros");
-  assert.equal(viejo.hoy, -36568.11);
-  assert.equal(viejo.diasBanco, 33);
+  assert.equal(viejo.saldo, -52000);
+  assert.equal(viejo.disponible, 48000);
+  assert.equal(viejo.diasDato, 33);
+  assert.equal(viejo.libros, -36568.11);
+});
+
+test("vistaCuenta: sin nada del banco no hay saldo ni disponible (no se inventa con libros)", () => {
+  const banistmo = CUENTAS.find((c) => c.id === "85")!;
+  const v = vistaCuenta(banistmo, cfg("sobregiro", 100000), null, null, "2026-12-04");
+  assert.equal(v.dato, null);
+  assert.equal(v.saldo, null);
+  assert.equal(v.disponible, null);
+  assert.equal(v.usoLinea, null);
+  assert.equal(v.diferencia, null);
+  assert.equal(v.libros, -36568.11);
+});
+
+test("vistaCuenta: entre la captura y la conciliación, lo más reciente; el mismo día, la captura", () => {
+  const general = CUENTAS.find((c) => c.id === "87")!;
+  const conc = (fechaCorte: string, saldoEstado: number) => ({ fechaCorte, saldoEstado, saldoConciliado: null, fuente: "reporte" as const });
+  const soloConc = vistaCuenta(general, cfg("corriente"), null, conc("2026-11-30", 9000), "2026-12-04");
+  assert.deepEqual(soloConc.dato, { fecha: "2026-11-30", saldo: 9000, disponible: null, origen: "conciliacion" });
+  assert.equal(soloConc.disponible, 9000);
+  assert.equal(soloConc.diasDato, 4);
+
+  const capturaNueva = vistaCuenta(general, cfg("corriente"), { fecha: "2026-12-03", saldo: 7000, disponible: 6800, limite: null }, conc("2026-11-30", 9000), "2026-12-04");
+  assert.equal(capturaNueva.dato?.origen, "captura");
+  assert.equal(capturaNueva.disponible, 6800);
+
+  const concNueva = vistaCuenta(general, cfg("corriente"), { fecha: "2026-11-20", saldo: 7000, disponible: 6800, limite: null }, conc("2026-11-30", 9000), "2026-12-04");
+  assert.equal(concNueva.dato?.origen, "conciliacion");
+  assert.equal(concNueva.saldo, 9000);
+
+  const mismoDia = vistaCuenta(general, cfg("corriente"), { fecha: "2026-11-30", saldo: 7000, disponible: null, limite: null }, conc("2026-11-30", 9000), "2026-12-04");
+  assert.equal(mismoDia.dato?.origen, "captura");
 });
 
 test("vistaCuenta: con sobregiro, lo disponible es límite + saldo, diga lo que diga el banco", () => {
@@ -189,26 +226,97 @@ test("vistaCuenta: sin límite, el disponible del banco vale solo si trae una l�
   const general = CUENTAS.find((c) => c.id === "87")!;
   const retenido = vistaCuenta(general, cfg("corriente"), { fecha: "2026-12-04", saldo: 69120.55, disponible: 68000, limite: null }, null, "2026-12-04");
   assert.equal(retenido.disponible, 68000, "en una corriente, el disponible del banco descuenta lo retenido");
+  assert.equal(disponibleDe("corriente", null, 500, null), 500);
 });
 
-test("liquidez: inversiones aparte; un sobregiro sin límite se avisa", () => {
-  const hoy = "2026-12-04";
+test("liquidez: los saldos reales de Dicec dan lo que queda, no lo que dicen los libros", () => {
+  // 14 dic 2026: Banistmo y Aliado con captura del 4 dic, Banco General de hoy.
+  const hoy = "2026-12-14";
   const por = (id: string) => CUENTAS.find((c) => c.id === id)!;
+  const captura = (fecha: string, saldo: number, disponible: number | null = null) => ({ fecha, saldo, disponible, limite: null });
   const vistas = [
-    vistaCuenta(por("87"), cfg("corriente"), null, null, hoy),
-    vistaCuenta(por("85"), cfg("sobregiro", 100000), null, null, hoy),
-    vistaCuenta(por("84"), cfg("sobregiro"), null, null, hoy),
-    vistaCuenta(por("1150040007"), cfg("inversion"), null, null, hoy),
-    vistaCuenta(por("83"), cfg("caja"), null, null, hoy),
+    vistaCuenta(por("85"), cfg("sobregiro", 250000), captura("2026-12-04", -212862.83, 37137.17), null, hoy),
+    vistaCuenta(por("87"), cfg("corriente"), captura("2026-12-14", 6064.4, 6064.4), null, hoy),
+    vistaCuenta(por("84"), cfg("sobregiro", 76600), captura("2026-12-04", -71465.51, 5133.96), null, hoy),
   ];
   const l = liquidez(vistas);
-  assert.equal(l.efectivo, Math.round((67576.61 - 36568.11 + 1742.89 + 457.94) * 100) / 100);
-  assert.equal(l.disponible, Math.round((67576.61 + (100000 - 36568.11) + 1742.89 + 457.94) * 100) / 100);
-  assert.equal(l.linea, 100000);
-  assert.equal(l.lineaUsada, 36568.11);
+  assert.equal(l.disponible, 48336.06);
+  assert.equal(l.efectivo, -278263.94);
+  assert.equal(l.aFavor, 6064.4);
+  assert.equal(l.linea, 326600);
+  assert.equal(l.lineaUsada, 284328.34);
+  assert.equal(l.conDato, 3);
+  assert.deepEqual(l.sinDato, []);
+  assert.deepEqual(l.viejas, [
+    { nombre: "Banistmo - Cta. Corriente", dias: 10 },
+    { nombre: "Banco Aliado - Cta. Corriente", dias: 10 },
+  ]);
+  assert.equal(l.desde, "2026-12-04");
+});
+
+test("liquidez: una cuenta sin saldo del banco no suma y se avisa; inversiones aparte", () => {
+  const hoy = "2026-12-04";
+  const por = (id: string) => CUENTAS.find((c) => c.id === id)!;
+  const captura = (saldo: number) => ({ fecha: hoy, saldo, disponible: null, limite: null });
+  const vistas = [
+    vistaCuenta(por("87"), cfg("corriente"), captura(67000), null, hoy),
+    vistaCuenta(por("85"), cfg("sobregiro", 100000), null, null, hoy),
+    vistaCuenta(por("84"), cfg("sobregiro"), captura(-2000), null, hoy),
+    vistaCuenta(por("1150040007"), cfg("inversion"), captura(140000), null, hoy),
+    vistaCuenta(por("83"), cfg("caja"), null, null, hoy),
+    { ...vistaCuenta(por("87"), cfg("corriente"), captura(999), null, hoy), visible: false },
+  ];
+  const l = liquidez(vistas);
+  assert.equal(l.efectivo, 65000);
+  assert.equal(l.disponible, 65000, "sin límite, del sobregiro solo cuenta el saldo");
+  assert.equal(l.linea, 0, "la línea de una cuenta sin saldo del banco no se da por libre");
+  assert.equal(l.lineaUsada, 2000);
   assert.equal(l.reservas, 140000);
   assert.deepEqual(l.sinLimite, ["Banco Aliado - Cta. Corriente"]);
   assert.equal(l.operativas, 4);
+  assert.equal(l.conDato, 2);
+  assert.deepEqual(l.sinDato, ["Banistmo - Cta. Corriente", por("83").nombre]);
+  assert.deepEqual(l.viejas, []);
+});
+
+test("historiaBanco: capturas y cortes en orden; el mismo día gana la captura más nueva", () => {
+  const h = historiaBanco(
+    [
+      { fecha: "2026-12-14", saldo: 6064.4, disponible: 6064.4, limite: null, creado: "2026-12-14T15:00:00Z" },
+      { fecha: "2026-12-04", saldo: 4000, disponible: null, limite: null, creado: "2026-12-04T10:00:00Z" },
+      { fecha: "2026-12-04", saldo: 4387.71, disponible: 4387.71, limite: null, creado: "2026-12-04T18:00:00Z" },
+    ],
+    [
+      { fechaCorte: "2026-11-30", saldoEstado: 3900, saldoConciliado: 3900, fuente: "reporte" },
+      { fechaCorte: "2026-12-04", saldoEstado: 1, saldoConciliado: null, fuente: "manual" },
+    ],
+  );
+  assert.deepEqual(h, [
+    { fecha: "2026-11-30", saldo: 3900, disponible: null, origen: "conciliacion" },
+    { fecha: "2026-12-04", saldo: 4387.71, disponible: 4387.71, origen: "captura" },
+    { fecha: "2026-12-14", saldo: 6064.4, disponible: 6064.4, origen: "captura" },
+  ]);
+  assert.deepEqual(historiaBanco([], []), []);
+});
+
+test("evolucionBancos: suma lo disponible arrastrando el último saldo de cada cuenta", () => {
+  const p = (fecha: string, saldo: number) => ({ fecha, saldo, disponible: null, origen: "captura" as const });
+  const cuentas = [
+    { id: "85", tipo: "sobregiro" as const, limite: 250000 },
+    { id: "87", tipo: "corriente" as const, limite: null },
+    { id: "84", tipo: "sobregiro" as const, limite: 76600 },
+    { id: "83", tipo: "caja" as const, limite: null },
+  ];
+  const e = evolucionBancos(cuentas, {
+    "85": [p("2026-12-04", -212862.83)],
+    "87": [p("2026-12-01", 3000), p("2026-12-04", 4387.71), p("2026-12-14", 6064.4)],
+    "84": [p("2026-12-04", -71465.51)],
+  });
+  assert.deepEqual(e, [
+    { fecha: "2026-12-04", disponible: 46659.37, saldo: -279940.63 },
+    { fecha: "2026-12-14", disponible: 48336.06, saldo: -278263.94 },
+  ]);
+  assert.deepEqual(evolucionBancos(cuentas, {}), []);
 });
 
 test("mesesDeCobertura", () => {

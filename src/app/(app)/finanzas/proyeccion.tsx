@@ -48,8 +48,8 @@ export function GraficaProyeccion({
             Proyección de caja a 90 días
           </h2>
           <p className="mt-0.5 max-w-3xl text-[11px] text-slate-500">
-            Parte del efectivo neto de hoy ({balCompact(p.inicio)}). Suma las facturas de clientes en su vencimiento y resta las de proveedores en el suyo, más
-            el gasto recurrente de {balCompact(recurrente.monto)}/mes.
+            Parte de lo que hay en los bancos ({balCompact(p.inicio)}, según los saldos subidos). Suma las facturas de clientes en su vencimiento y resta las de
+            proveedores en el suyo, más el gasto recurrente de {balCompact(recurrente.monto)}/mes.
           </p>
         </div>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500">
