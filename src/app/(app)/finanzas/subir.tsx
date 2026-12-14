@@ -196,8 +196,8 @@ export function SubirArchivo({
               <Dialog.Title className="text-base font-semibold text-slate-900">{titulo}</Dialog.Title>
               <p className="mt-0.5 text-[12px] text-slate-500">
                 {clase === "saldo"
-                  ? "Una captura de la banca en línea o el estado de cuenta. La IA lee los saldos; tú los confirmas antes de guardar."
-                  : "El reporte de conciliación de QuickBooks (PDF). La IA lee la fecha de corte y los saldos; tú los confirmas."}
+                  ? "Una captura de la banca en línea o el estado de cuenta, de uno o de varios bancos. La IA lee los saldos; tú los confirmas antes de guardar."
+                  : "El reporte de conciliación (PDF). La IA lee la fecha de corte y el saldo del estado de cuenta; tú los confirmas."}
               </p>
             </div>
             <Dialog.Close asChild>
@@ -356,7 +356,7 @@ function FilaSaldo({
         </div>
       ) : null}
       <div className="grid gap-2 sm:grid-cols-2">
-        <Campo label="Cuenta en QuickBooks" className="sm:col-span-2">
+        <Campo label="Cuenta" className="sm:col-span-2">
           <SelectCuenta value={s.cuenta} cuentas={cuentas} onChange={(cuenta) => onChange({ cuenta })} />
         </Campo>
         <Campo label="Fecha del saldo">
@@ -385,7 +385,7 @@ function FilaSaldo({
 function FormConciliacion({ c, cuentas, hoy, onChange }: { c: FormConc; cuentas: { id: string; nombre: string }[]; hoy: string; onChange: (x: Partial<FormConc>) => void }) {
   return (
     <div className="grid gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-2">
-      <Campo label="Cuenta en QuickBooks" className="sm:col-span-2">
+      <Campo label="Cuenta" className="sm:col-span-2">
         <SelectCuenta value={c.cuenta} cuentas={cuentas} onChange={(cuenta) => onChange({ cuenta })} />
       </Campo>
       <Campo label="Fecha de corte del estado de cuenta">

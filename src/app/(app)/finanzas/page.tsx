@@ -4,8 +4,8 @@ import { cargarFinanzas } from "@/lib/finanzas/datos";
 import { SaludFinanciera } from "./salud-financiera";
 
 export const dynamic = "force-dynamic";
-// "Actualizar" recorre QuickBooks: cuentas, libro mayor de cada banco,
-// facturas abiertas. Sin esto Vercel corta en el default.
+// Sin cuentas todavía, "Traer las cuentas" lee QuickBooks una vez desde acá,
+// y la IA lee cada archivo que se sube. Sin esto Vercel corta en el default.
 export const maxDuration = 300;
 
 export default async function FinanzasPage() {
